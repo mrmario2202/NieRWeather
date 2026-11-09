@@ -69,6 +69,13 @@ float Hash21(float2 p)
     p += dot(p, p + 45.32);
     return frac(p.x * p.y);
 }
+// integer hash: stable at any world coordinate (the float Hash21 degrades into stripes for large inputs)
+float HashU(int2 c, int salt)
+{
+    uint h = (uint)c.x * 0x8da6b343u ^ (uint)c.y * 0xd8163841u ^ (uint)salt * 0xcb1ab31fu;
+    h ^= h >> 16; h *= 0x7feb352du; h ^= h >> 15; h *= 0x846ca68bu; h ^= h >> 16;
+    return (h >> 8) * (1.0 / 16777216.0);
+}
 float ValueNoise(float2 p)
 {
     float2 i = floor(p), f = frac(p);
@@ -159,6 +166,29 @@ float4 TraceReflection(float3 wp, float3 dir)
     }
     return 0;
 }
+// snow glitter: tiny ice facets, each with its own tilt. A facet flares only when it mirrors the bright sky
+// towards the camera, so the sparkles are sharp points that wink on and off as the view moves.
+float SnowGlitter(float3 p, float3 toCam, float dist)
+{
+    if (dist > 28) return 0;
+    const float cell = 0.05;
+    int2 c = int2(floor(p.xz / cell));
+    if (HashU(c, 1) > 0.35) return 0;                                   // not every cell holds a facet
+    float2 at = (c + 0.2 + 0.6 * float2(HashU(c, 2), HashU(c, 3))) * cell;
+    float a = HashU(c, 4) * 6.2831853, tilt = 0.55 * sqrt(HashU(c, 5));
+    float3 fn = float3(sin(tilt) * cos(a), cos(tilt), sin(tilt) * sin(a));
+    float t = gCamPosTime.w;
+    float3 L = normalize(float3(0.35 + 0.06 * sin(t * 0.7), 1.0, 0.25 + 0.06 * cos(t * 0.53)));   // bright overcast sky
+    float3 H = normalize(normalize(toCam) + L);
+    float spec = pow(saturate(dot(fn, H)), 600.0);
+    // a point about one pixel wide (world size of a pixel grows with distance)
+    float pix = dist * 2.0 / (gProj.y * gScreen.y);
+    float r = max(0.004, pix * 0.75);
+    float2 d = p.xz - at;
+    float pt = exp(-dot(d, d) / (r * r));
+    float fade = saturate((28 - dist) / 10);
+    return spec * pt * fade * 14.0;
+}
 float4 PS_Atmosphere(FsOut i) : SV_Target
 {
     int2 px = int2(i.pos.xy);
@@ -217,7 +247,7 @@ float4 PS_Atmosphere(FsOut i) : SV_Target
                 if (gSnow.x > 0.002)
                 {
                     float upS = saturate((n.y - 0.55) / 0.3);
-                    float onPlayer = (gPlayer.w > 0.5 && length(p.xz - gPlayer.xz) < 0.7 && p.y > gPlayer.y + 0.12) ? 0 : 1;
+                    float onPlayer = (gPlayer.w > 0.5 && length(p.xz - gPlayer.xz) < 0.55 && p.y > gPlayer.y + 0.45) ? 0 : 1;   // her body, not the ground
                     float fadeS = saturate(1 - (dist - 110) / 50);
                     float patch = ValueNoise(p.xz * 0.45) * 0.6 + ValueNoise(p.xz * 2.1 + 9.1) * 0.4;
                     float thrS = lerp(1.15, -0.05, gSnow.x);           // cover 0 -> nothing, 1 -> almost everything
@@ -225,8 +255,7 @@ float4 PS_Atmosphere(FsOut i) : SV_Target
                     // melting: thinner, greyer slush
                     float3 snowCol = float3(0.90, 0.93, 0.98) * RefLuma() * (gSnow.y > 0.5 ? 0.6 : 0.78) * gGrade.y;
                     // faint sparkle on fresh snow, stable in the world but view-dependent
-                    float glint = step(0.985, Hash21(floor(p.xz * 40.0) + floor(dot(normalize(toCam), float3(3, 7, 5)) * 4.0)));
-                    snowCol += glint * RefLuma() * 1.5 * (1 - gSnow.y);
+                    snowCol += SnowGlitter(p, toCam, dist) * RefLuma() * (1 - gSnow.y);
                     c = lerp(c, snowCol, snowAmt * (gSnow.y > 0.5 ? 0.75 : 0.95));
                     wetSurf *= 1 - snowAmt;   // no wet sheen / puddles under snow
                 }
@@ -278,20 +307,27 @@ float4 PS_Openness(FsOut i) : SV_Target
     // eases towards it, so pointing the camera at dark buildings / the ground no longer darkens the weather.
     float prevRef = gRef.Load(int3(0, 0, 0)).y;
     bool havePrev = prevRef > 1e-5 && prevRef < 1e4;
-    float open = 0, n = 0, skyN = 0, skyL = 0, allL = 0;
+    float4 prev = gRef.Load(int3(0, 0, 0));
+    float prevOpen = prev.w > 0.5 ? prev.x : 1.0;
+    float open = 0, n = 0, skyN = 0, skyL = 0, allL = 0, allN = 0;
     [loop] for (int y = 0; y < 8; ++y)
     [loop] for (int x = 0; x < 16; ++x)
     {
         float2 uv = float2((x + 0.5) / 16.0, 0.02 + (y + 0.5) / 8.0 * 0.45);
         int2 px = int2(uv * gScreen.xy);
         float l = Luma(gScene.Load(int3(px, 0)).rgb);
+        allL += l; allN += 1;
+        // world direction of this sample's view ray: rays aimed at the ground say nothing about a roof
+        float2 ndc = float2(uv.x * 2 - 1, 1 - uv.y * 2);
+        float3 vdir = float3((ndc.x + gProj.z) / gProj.x, (ndc.y + gProj.w) / gProj.y, -1);
+        float3 wdir = normalize(mul(float4(vdir, 0), gInvView).xyz);
+        if (wdir.y < 0.12) continue;
         float dv = RawDepthAt(uv);
         bool s = gDepthParams.w < 0.5 || IsSky(dv);
         bool farGeo = !s && ViewZ(dv) > 15.0;   // distant structures are not a roof over the camera
         open += (s || farGeo) ? 1 : 0;
         skyN += s ? 1 : 0;
         skyL += s ? (havePrev ? min(l, prevRef * 3.0) : l) : 0;   // the sun / lightning shouldn't yank it up
-        allL += l;
         n += 1;
     }
     float ref;
@@ -300,9 +336,11 @@ float4 PS_Openness(FsOut i) : SV_Target
         ref = havePrev ? lerp(prevRef, target, 0.03) : target;   // ~0.5 s at 60 fps
     } else {
         // not enough sky in view: keep what we had; only bootstrap from the scene if we have nothing yet
-        ref = havePrev ? prevRef : allL / n * 1.3;
+        ref = havePrev ? prevRef : allL / max(allN, 1) * 1.3;
     }
-    return float4(saturate(open / n * 2.5), ref, allL / n, skyN / n);
+    // too few upward rays (camera looking down): keep the previous openness
+    float openness = n >= 12 ? saturate(open / n * 2.5) : prevOpen;
+    return float4(openness, ref, allL / max(allN, 1), 1);
 }
 float4 PS_DebugDepth(FsOut i) : SV_Target
 {
