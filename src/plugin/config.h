@@ -1,0 +1,44 @@
+﻿// NieRWeather - user configuration (NieRWeather.ini next to the DLL).
+#pragma once
+#include "common.h"
+
+namespace nw {
+
+enum class DrawMode { Auto = 0, BeforeUI = 1, Present = 2 };
+
+struct Config {
+    // [General]
+    bool enabled = true;
+    float volume = 0.8f;          // 0..2
+    DrawMode drawMode = DrawMode::Auto;
+    bool hotkeys = true;          // F9 cycle forced weather, F10 clear, F11 debug view
+    int debugView = 0;            // 0 off, 1 depth, 2 openness/zone tint
+    bool logFrameStructure = true;
+    bool countContextCalls = false; // [Debug] diagnostic
+
+    // [Schedule]
+    float checkIntervalMin = 20.f;
+    float chance = 0.25f;
+    float minDurationMin = 5.f;
+    float maxDurationMin = 15.f;
+    float fadeSeconds = 60.f;
+    float snowChance = 0.10f;     // share of City Ruins weather events that are snow
+    bool firstCheckSooner = true; // first roll happens after ~1/3 of the interval
+
+    // [Zones] per-zone enable (index = ZoneId)
+    bool zoneEnabled[16] = {true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true};
+
+    // [Visual]
+    float particleDensity = 1.0f; // 0..2
+    float atmosphereStrength = 1.0f;
+
+    // [Debug]
+    char forceWeather[32] = "";   // e.g. "rain", "snow", "sandstorm" - forces an event immediately
+};
+
+extern Config g_cfg;
+void LoadConfig();
+void WriteDefaultConfigIfMissing();
+
+}  // namespace nw
+

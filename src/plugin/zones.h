@@ -1,0 +1,54 @@
+// NieRWeather - zones, per-zone weather looks.
+#pragma once
+#include "common.h"
+#include "../third_party/weather_audio.h"
+
+namespace nw {
+
+enum ZoneId : int {
+    Zone_None = 0,
+    Zone_CityRuins,
+    Zone_ResistanceCamp,
+    Zone_Factory,
+    Zone_AmusementPark,
+    Zone_PascalsVillage,
+    Zone_Desert,
+    Zone_Forest,
+    Zone_FloodedCity,
+    Zone_Count
+};
+const char* ZoneName(int z);
+int ZoneFromName(const char* name);  // case-insensitive, -1 if unknown
+
+// Zone from world XZ position (grid built from the game's own area-script volumes).
+int ZoneAt(float x, float z);
+
+enum class Precip : int { None = 0, Rain = 1, Snow = 2, Sand = 3 };
+
+// A complete weather look. Everything blends linearly between looks.
+struct Look {
+    // precipitation
+    float rain = 0, snow = 0, sand = 0;   // particle amounts 0..1
+    float windX = 0, windZ = 0;           // horizontal wind (m/s) - tilts rain, drives sand/snow drift
+    float streak = 1;                     // rain streak length multiplier
+    // atmosphere (applied before UI, after the game's tonemap)
+    float fogR = 0.6f, fogG = 0.62f, fogB = 0.65f;
+    float fogDensity = 0;                 // 1/m - exponential distance fog
+    float fogSky = 0;                     // 0..1 how much the sky turns into fog colour (overcast)
+    float desat = 0;                      // 0..1
+    float tintR = 1, tintG = 1, tintB = 1;
+    float exposure = 1;                   // multiplier
+    float lightning = 0;                  // flashes per minute
+    float wet = 0;                        // 0..1 "wet look" (darker, contrastier ground)
+    // audio
+    wxa::Weather audio = wxa::Weather::None;
+    float audioIntensity = 0;
+};
+
+enum class EventKind : int { None = 0, Normal = 1, Snow = 2 };
+
+// The look a zone gets for a given event kind (EventKind::None -> clear look).
+Look ZoneLook(int zone, EventKind kind);
+Look LerpLook(const Look& a, const Look& b, float t);
+
+}  // namespace nw

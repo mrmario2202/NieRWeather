@@ -1,0 +1,43 @@
+// NieRWeather - read-only access to NieR:Automata game state (signature-scanned, verified for build 25901062).
+#pragma once
+#include "common.h"
+
+namespace nw {
+
+// Status flags (lib STA_FLAG enum, stored MSB-first: flag N -> bit (31 - N % 32) of dword N / 32).
+// Verified: the mruby binding `event_mode?` tests STA_SCRIPT_EVENT_MODE (11) as 0x00100000 of dword 0.
+namespace sta {
+constexpr uint32_t Bit(int n) { return 1u << (31 - (n & 31)); }
+// dword 0
+constexpr uint32_t PAUSE = Bit(0), EVENT = Bit(1), SOFT_EVENT = Bit(2), EVENT_2MOVE = Bit(3), SUSPEND = Bit(5),
+                   CREDIT_NO_PLAYABLE = Bit(7), BUNKER = Bit(9), QTE = Bit(10), SCRIPT_EVENT_MODE = Bit(11),
+                   EVENT_CAMERA_LINK = Bit(12), HACKING_TRANSITION = Bit(16), GALLERY = Bit(17), SHOOTING = Bit(19),
+                   PAUSE_CAPTURE = Bit(21), FAST_TRAVEL = Bit(24), NOVEL = Bit(26), DIALOG_PAUSE = Bit(27),
+                   PAUSE_IMAGE_VIEW = Bit(28), ENDROLL_SHOOTING = Bit(30), MOVIE = Bit(31);
+// dword 1
+constexpr uint32_t PAUSE_TUTORIAL = Bit(33), NOVEL_PLAY = Bit(41), KAIJU_STG = Bit(63);
+}  // namespace sta
+
+struct RoomSlot { int id; int state; };
+
+struct GameState {
+    bool valid = false;          // signatures resolved
+    bool worldLoaded = false;
+    uint32_t sta0 = 0, sta1 = 0;
+    // rooms currently in the area-loading table
+    RoomSlot rooms[16] = {};
+    int roomCount = 0;
+    bool onlyOpenWorldRooms = false;  // every loaded room is st1/st2 (open world surface)
+    // camera
+    bool cameraValid = false;
+    float4x4 view{}, proj{}, viewProj{};
+    float3 camPos{};
+    float nearZ = 0.1f, farZ = 1000.f;
+    bool reversedZ = false;
+    float depthP22 = 0, depthP32 = 0;   // view z = P32 / (d - P22)
+};
+
+bool GameInit();                 // scan signatures; returns false if the game build is unsupported
+bool GameReadState(GameState* out);
+
+}  // namespace nw

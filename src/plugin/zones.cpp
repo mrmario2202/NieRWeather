@@ -1,0 +1,155 @@
+#include "zones.h"
+#include <cstring>
+#include <vector>
+
+namespace nw {
+
+#include "../generated/zone_grid.inc"
+
+static const char* kZoneNames[Zone_Count] = {"None", "CityRuins", "ResistanceCamp", "Factory", "AmusementPark",
+                                             "PascalsVillage", "Desert", "Forest", "FloodedCity"};
+
+const char* ZoneName(int z) { return (z >= 0 && z < Zone_Count) ? kZoneNames[z] : "?"; }
+
+int ZoneFromName(const char* name) {
+    for (int i = 0; i < Zone_Count; ++i)
+        if (_stricmp(name, kZoneNames[i]) == 0) return i;
+    return -1;
+}
+
+static std::vector<uint8_t>& Grid() {
+    static std::vector<uint8_t> g = [] {
+        std::vector<uint8_t> v;
+        v.reserve(kZoneGridW * kZoneGridH);
+        for (const auto& run : kZoneGridRLE) v.insert(v.end(), run[1], (uint8_t)run[0]);
+        v.resize(kZoneGridW * kZoneGridH, 0);
+        return v;
+    }();
+    return g;
+}
+
+int ZoneAt(float x, float z) {
+    if (!std::isfinite(x) || !std::isfinite(z)) return Zone_None;
+    int i = (int)floorf((x - kZoneGridX0) / kZoneGridCell);
+    int j = (int)floorf((z - kZoneGridZ0) / kZoneGridCell);
+    if (i < 0 || j < 0 || i >= kZoneGridW || j >= kZoneGridH) return Zone_None;
+    return Grid()[j * kZoneGridW + i];
+}
+
+Look LerpLook(const Look& a, const Look& b, float t) {
+    Look r;
+#define L(f) r.f = lerpf(a.f, b.f, t)
+    L(rain); L(snow); L(sand); L(windX); L(windZ); L(streak);
+    L(fogR); L(fogG); L(fogB); L(fogDensity); L(fogSky); L(desat);
+    L(tintR); L(tintG); L(tintB); L(exposure); L(lightning); L(wet);
+#undef L
+    r.audio = t < 0.5f ? a.audio : b.audio;
+    r.audioIntensity = lerpf(a.audioIntensity, b.audioIntensity, t);
+    return r;
+}
+
+// ------------------------------------------------------------------ looks
+// Clear look: identity grade, no fog, no particles. Fog colour kept neutral so blends start sensibly.
+static Look Clear() { return Look{}; }
+
+static Look CityRuinsRain() {
+    Look l;
+    l.rain = 0.75f; l.windX = 2.0f; l.windZ = 0.8f; l.streak = 1.0f;
+    l.fogR = 0.58f; l.fogG = 0.61f; l.fogB = 0.64f; l.fogDensity = 0.0045f; l.fogSky = 0.75f;
+    l.desat = 0.35f; l.tintR = 0.93f; l.tintG = 0.96f; l.tintB = 1.0f; l.exposure = 0.82f;
+    l.wet = 0.7f; l.lightning = 0.0f;
+    l.audio = wxa::Weather::LightRain; l.audioIntensity = 0.85f;
+    return l;
+}
+
+static Look CityRuinsSnow() {  // NieR Replicant callback: quiet, pale, cold
+    Look l;
+    l.snow = 0.8f; l.windX = 0.8f; l.windZ = 0.3f;
+    l.fogR = 0.80f; l.fogG = 0.84f; l.fogB = 0.90f; l.fogDensity = 0.0055f; l.fogSky = 0.85f;
+    l.desat = 0.45f; l.tintR = 0.94f; l.tintG = 0.98f; l.tintB = 1.06f; l.exposure = 1.04f;
+    l.audio = wxa::Weather::Snow; l.audioIntensity = 0.9f;
+    return l;
+}
+
+static Look ResistanceCampOvercast() {
+    Look l;
+    l.windX = 1.0f;
+    l.fogR = 0.60f; l.fogG = 0.62f; l.fogB = 0.64f; l.fogDensity = 0.0025f; l.fogSky = 0.6f;
+    l.desat = 0.25f; l.tintR = 0.96f; l.tintG = 0.97f; l.tintB = 1.0f; l.exposure = 0.9f;
+    l.audio = wxa::Weather::Overcast; l.audioIntensity = 0.8f;
+    return l;
+}
+
+static Look FactoryDust() {  // interiors mostly; very light, optional
+    Look l;
+    l.fogR = 0.55f; l.fogG = 0.52f; l.fogB = 0.48f; l.fogDensity = 0.0015f; l.fogSky = 0.2f;
+    l.desat = 0.1f; l.exposure = 0.97f;
+    l.audio = wxa::Weather::Dust; l.audioIntensity = 0.6f;
+    return l;
+}
+
+static Look AmusementParkDrizzle() {  // night drizzle, lights glow through the haze
+    Look l;
+    l.rain = 0.35f; l.windX = 0.7f; l.streak = 0.7f;
+    l.fogR = 0.42f; l.fogG = 0.36f; l.fogB = 0.50f; l.fogDensity = 0.0035f; l.fogSky = 0.45f;
+    l.desat = 0.1f; l.tintR = 1.0f; l.tintG = 0.97f; l.tintB = 1.04f; l.exposure = 0.95f;
+    l.wet = 0.6f;
+    l.audio = wxa::Weather::NightDrizzle; l.audioIntensity = 0.8f;
+    return l;
+}
+
+static Look PascalsVillageRain() {  // gentle, calm, slightly cool
+    Look l;
+    l.rain = 0.4f; l.windX = 0.4f; l.streak = 0.85f;
+    l.fogR = 0.62f; l.fogG = 0.66f; l.fogB = 0.66f; l.fogDensity = 0.0030f; l.fogSky = 0.6f;
+    l.desat = 0.2f; l.tintR = 0.95f; l.tintG = 0.99f; l.tintB = 1.0f; l.exposure = 0.9f;
+    l.wet = 0.5f;
+    l.audio = wxa::Weather::VillageRain; l.audioIntensity = 0.85f;
+    return l;
+}
+
+static Look DesertSandstorm() {
+    Look l;
+    l.sand = 0.9f; l.windX = 14.0f; l.windZ = 4.0f;
+    l.fogR = 0.78f; l.fogG = 0.58f; l.fogB = 0.36f; l.fogDensity = 0.0140f; l.fogSky = 0.95f;
+    l.desat = 0.15f; l.tintR = 1.06f; l.tintG = 0.95f; l.tintB = 0.82f; l.exposure = 0.88f;
+    l.audio = wxa::Weather::Sandstorm; l.audioIntensity = 0.95f;
+    return l;
+}
+
+static Look ForestMist() {  // thick low mist + drizzle under the canopy
+    Look l;
+    l.rain = 0.25f; l.windX = 0.3f; l.streak = 0.6f;
+    l.fogR = 0.66f; l.fogG = 0.72f; l.fogB = 0.70f; l.fogDensity = 0.0080f; l.fogSky = 0.7f;
+    l.desat = 0.2f; l.tintR = 0.96f; l.tintG = 1.0f; l.tintB = 0.98f; l.exposure = 0.92f;
+    l.wet = 0.4f;
+    l.audio = wxa::Weather::ForestDrizzle; l.audioIntensity = 0.85f;
+    return l;
+}
+
+static Look FloodedCityStorm() {
+    Look l;
+    l.rain = 1.0f; l.windX = 7.0f; l.windZ = 3.0f; l.streak = 1.3f;
+    l.fogR = 0.40f; l.fogG = 0.44f; l.fogB = 0.50f; l.fogDensity = 0.0070f; l.fogSky = 0.9f;
+    l.desat = 0.45f; l.tintR = 0.88f; l.tintG = 0.93f; l.tintB = 1.0f; l.exposure = 0.72f;
+    l.lightning = 3.0f; l.wet = 0.9f;
+    l.audio = wxa::Weather::SeaStorm; l.audioIntensity = 1.0f;
+    return l;
+}
+
+Look ZoneLook(int zone, EventKind kind) {
+    if (kind == EventKind::None) return Clear();
+    switch (zone) {
+        case Zone_CityRuins: return kind == EventKind::Snow ? CityRuinsSnow() : CityRuinsRain();
+        case Zone_ResistanceCamp: return ResistanceCampOvercast();
+        case Zone_Factory: return FactoryDust();
+        case Zone_AmusementPark: return AmusementParkDrizzle();
+        case Zone_PascalsVillage: return PascalsVillageRain();
+        case Zone_Desert: return DesertSandstorm();
+        case Zone_Forest: return ForestMist();
+        case Zone_FloodedCity: return FloodedCityStorm();
+        default: return Clear();
+    }
+}
+
+}  // namespace nw

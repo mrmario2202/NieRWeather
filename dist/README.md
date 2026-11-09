@@ -1,0 +1,64 @@
+# NieRWeather
+
+Occasional, zone-specific weather for NieR:Automata (Steam, 2026 build 25901062), with procedural ambient sound.
+Purely visual: no gameplay changes.
+
+| Zone | Weather | Sound |
+|---|---|---|
+| City Ruins | Rain showers; **rare snow** (NieR Replicant callback) | light rain / soft hush |
+| Resistance Camp | Overcast | low breeze |
+| Amusement Park | Night drizzle, haze | drizzle with metallic tinks |
+| Pascal's Village | Gentle rain | rain on wood, drips |
+| Desert | Sandstorm | gusting wind, grit |
+| Forest Kingdom | Mist + light drizzle | drizzle on leaves |
+| Flooded City | Sea storm with lightning | storm, surf, thunder |
+| Factory (off by default), Bunker, Tower, Copied City, underground areas | none | none |
+
+Weather is rolled every ~20 minutes of outdoor play (25% chance), lasts 5-15 minutes and fades in/out over 60 s.
+It never starts during cutscenes, movies, hacking, flight-unit sections or menus, and fades out quickly if one begins.
+In City Ruins, 10% of weather events are snow instead of rain.
+
+## Install
+
+Requires the mod loader already in the game folder (`d3d11.dll`, nier-mod-loader by xxk-i).
+
+1. Copy `NieRWeather.dll` to `<game>\data\mods\plugins\NieRWeather\NieRWeather.dll`.
+2. Start the game. `NieRWeather.ini` and `NieRWeather.log` are created next to the DLL.
+
+Uninstall: delete the `NieRWeather` folder.
+
+## Settings (`NieRWeather.ini`)
+
+`[Schedule]` interval / chance / duration / fade / `SnowChance`; `[Zones]` per-zone on/off; `[Visual]` particle density and
+fog strength; `[General]` volume. Changes apply on the next game start.
+
+Hotkeys (`Hotkeys=1`):
+
+| Key | Action |
+|---|---|
+| F9 | Start weather now (press again: snow look, again: clear) |
+| F10 | Clear weather |
+| F8 | Preview another zone's look where you are standing (cycles all zones, then off) |
+| F11 | Debug views: depth, sky openness |
+
+## How it works
+
+- **Loading:** an EARLY plugin of the existing mod loader. The loader's CPK mounting is broken on the 2026 game build,
+  so the mod ships no CPKs and edits no game files.
+- **Game state** (signature-scanned, verified unique in the 2026 exe): status flags (pause/event/movie/bunker/...),
+  the area-loading room table, the game camera (view/projection matrices), the world-loaded flag.
+- **Zones:** camera position looked up in a 10 m grid built offline from the game's own area-script volumes
+  (`r100`..`r200` HAP scripts, extracted with the Church-mod format readers; see `tools/zones`).
+- **Rendering:** D3D11 hooks (Present via vtable, OMSetRenderTargets via vtable, Draw* inline with MinHook because the
+  engine caches draw function pointers). Weather is drawn into the game's HDR scene buffer at the moment the bloom
+  chain starts, so bloom, tonemapping and the HUD are applied on top. Particles use the game's depth buffer for
+  hardware occlusion and its linear-depth target (view distance / 10000) for fog, soft particles and a sky-openness
+  estimate that stops rain under roofs and indoors. Fog and particle brightness are calibrated to the game's own sky.
+- **Audio:** procedural synthesis (no samples) through XAudio2; ducks in menus/cutscenes, muffles under cover.
+
+## Build
+
+`powershell -ExecutionPolicy Bypass -File build.ps1 [-Install]` (portable Zig toolchain at
+`%LOCALAPPDATA%\zig\zig-x86_64-windows-0.17.1`). `tests/shader_compile.cpp` checks all HLSL entry points compile.
+
+Third-party: MinHook (BSD-2), see `src/third_party/minhook/LICENSE.txt`.

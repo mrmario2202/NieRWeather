@@ -1,0 +1,11 @@
+research/**/downloads/
+research/**/extracted/
+build/
+*.pdb
+*.zip
+
+save_backup/
+research/**/build/
+tools/venv/
+__pycache__/
+*.wav

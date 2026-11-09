@@ -1,0 +1,1046 @@
+﻿#include "render.h"
+#include "audio_out.h"
+#include "config.h"
+#include "game.h"
+#include "shaders.h"
+#include "weather.h"
+#include <d3d11.h>
+#include <d3d11_1.h>
+#include <d3dcompiler.h>
+#include <dxgi1_2.h>
+#include <cstring>
+#include "../third_party/minhook/include/MinHook.h"
+
+extern "C" {
+int nw_vt_swapchain_present(void);
+int nw_vt_swapchain_present1(void);
+int nw_vt_swapchain_resizebuffers(void);
+int nw_vt_ctx_draw(void);
+int nw_vt_ctx_drawindexed(void);
+int nw_vt_ctx_drawinstanced(void);
+int nw_vt_ctx_drawindexedinstanced(void);
+int nw_vt_ctx_omsetrendertargets(void);
+int nw_vt_ctx_omsetrtuav(void);
+}
+
+namespace nw {
+
+template <class T> static void SafeRelease(T*& p) { if (p) { p->Release(); p = nullptr; } }
+
+// ================================================================== vtable patching
+static bool PatchSlot(void** vtbl, int idx, void* fn, void** orig) {
+    DWORD old;
+    if (!VirtualProtect(&vtbl[idx], sizeof(void*), PAGE_EXECUTE_READWRITE, &old)) return false;
+    *orig = vtbl[idx];
+    vtbl[idx] = fn;
+    VirtualProtect(&vtbl[idx], sizeof(void*), old, &old);
+    FlushInstructionCache(GetCurrentProcess(), &vtbl[idx], sizeof(void*));
+    return true;
+}
+
+using PresentFn = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain*, UINT, UINT);
+using Present1Fn = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain1*, UINT, UINT, const DXGI_PRESENT_PARAMETERS*);
+using ResizeFn = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain*, UINT, UINT, UINT, DXGI_FORMAT, UINT);
+using DrawFn = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, UINT, UINT);
+using DrawIndexedFn = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, UINT, UINT, INT);
+using DrawInstancedFn = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, UINT, UINT, UINT, UINT);
+using DrawIndexedInstancedFn = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, UINT, UINT, UINT, INT, UINT);
+using OMSetRTFn = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, UINT, ID3D11RenderTargetView* const*, ID3D11DepthStencilView*);
+using OMSetRTUAVFn = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, UINT, ID3D11RenderTargetView* const*, ID3D11DepthStencilView*,
+                                              UINT, UINT, ID3D11UnorderedAccessView* const*, const UINT*);
+
+static PresentFn oPresent = nullptr;
+static Present1Fn oPresent1 = nullptr;
+static ResizeFn oResize = nullptr;
+static DrawFn oDraw = nullptr;
+static DrawIndexedFn oDrawIndexed = nullptr;
+static DrawInstancedFn oDrawInstanced = nullptr;
+static DrawIndexedInstancedFn oDrawIndexedInstanced = nullptr;
+static OMSetRTFn oOMSetRT = nullptr;
+static OMSetRTUAVFn oOMSetRTUAV = nullptr;
+
+// ================================================================== renderer state
+static thread_local bool t_inOurCode = false;
+
+struct Renderer {
+    ID3D11Device* dev = nullptr;
+    ID3D11DeviceContext* ctx = nullptr;
+    IDXGISwapChain* swap = nullptr;
+    bool ctxHooked = false;
+    bool failed = false;
+
+    // backbuffer
+    ID3D11Texture2D* backbuffer = nullptr;
+    ID3D11RenderTargetView* bbRTV = nullptr;
+    D3D11_TEXTURE2D_DESC bbDesc{};
+    ID3D11Texture2D* sceneCopy = nullptr;           // copy of the target we draw into (format/size follow it)
+    ID3D11ShaderResourceView* sceneSRV = nullptr;
+    D3D11_TEXTURE2D_DESC sceneCopyDesc{};
+
+    // HDR scene target (last screen-sized float RT drawn with the scene depth), AddRef'd
+    ID3D11RenderTargetView* sceneRTV = nullptr;
+    ID3D11Texture2D* sceneTex = nullptr;
+    ID3D11DepthStencilView* sceneDSV = nullptr;     // the game's scene depth view, for hardware depth testing
+    int sceneFrames = 0;
+
+    // linear depth candidate: screen-sized R32_FLOAT target drawn with the scene depth (the game's depth pre-pass)
+    ID3D11Resource* linCand = nullptr;
+    int linCandDraws = 0;
+    ID3D11Texture2D* linTex = nullptr;              // AddRef'd
+    ID3D11ShaderResourceView* linSRV = nullptr;
+    ID3D11Texture2D* linCopy = nullptr;             // when the game's has no SRV flag
+    ID3D11Texture2D* probeStaging = nullptr;
+    double lastProbe = 0;
+
+    // depth
+    ID3D11Texture2D* depthTex = nullptr;        // game's chosen depth buffer (AddRef'd)
+    ID3D11Texture2D* depthCopy = nullptr;       // our SRV-able copy when the game's has no SRV flag
+    ID3D11ShaderResourceView* depthSRV = nullptr;
+    D3D11_TEXTURE2D_DESC depthDesc{};
+    bool depthNeedsCopy = false;
+
+    // pipeline
+    ID3D11VertexShader* vsFull = nullptr;
+    ID3D11VertexShader* vsPart = nullptr;
+    ID3D11PixelShader* psAtmos = nullptr;
+    ID3D11PixelShader* psPart = nullptr;
+    ID3D11PixelShader* psOpen = nullptr;
+    ID3D11PixelShader* psDbgDepth = nullptr;
+    ID3D11PixelShader* psDbgOpen = nullptr;
+    ID3D11Buffer* cb = nullptr;
+    ID3D11BlendState* blendOff = nullptr;
+    ID3D11BlendState* blendAlpha = nullptr;
+    ID3D11DepthStencilState* dsOff = nullptr;
+    ID3D11DepthStencilState* dsTestLE = nullptr;      // read-only depth test, standard Z
+    ID3D11DepthStencilState* dsTestGE = nullptr;      // read-only depth test, reversed Z
+    ID3D11RasterizerState* rsNoCull = nullptr;
+    ID3D11SamplerState* samp = nullptr;
+
+    // openness readback
+    ID3D11Texture2D* openTex = nullptr;             // 1x1 RGBA16F: x openness, y sky/scene brightness reference
+    ID3D11RenderTargetView* openRTV = nullptr;
+    ID3D11ShaderResourceView* openSRV = nullptr;
+    ID3D11Texture2D* openStaging[3] = {};
+    int openFrame = 0;
+    float openness = 1.f;      // smoothed
+    float opennessRaw = 1.f;
+
+    // per-frame tracking (render thread)
+    ID3D11Resource* curRT0 = nullptr;           // not AddRef'd (identity only)
+    ID3D11Resource* curDSV = nullptr;
+    struct DsvCount { ID3D11Resource* res; ID3D11DepthStencilView* view; int draws; bool screenSized; };
+    DsvCount dsvCounts[8] = {};
+    int dsvCountN = 0;
+    bool injectedThisFrame = false;
+    int framesInWorld = 0, beforeUIFrames = 0;
+    bool usePresentMode = false;
+
+    // frame-structure log
+    int logFramesLeft = 0;
+    int logDrawsSinceBind = 0;
+
+    // simulation
+    GameState gs{};
+    WeatherOutput wo{};
+    double lastTime = 0;
+    float time = 0;
+    double lastStatusLog = 0;
+    bool keyDown[4] = {};
+    int debugView = 0;
+    bool presentSeen = false;
+} R;
+
+static void ReleaseSizeDependent() {
+    SafeRelease(R.bbRTV);
+    SafeRelease(R.backbuffer);
+    SafeRelease(R.sceneSRV);
+    SafeRelease(R.sceneCopy);
+    SafeRelease(R.sceneRTV);
+    SafeRelease(R.sceneTex);
+    SafeRelease(R.sceneDSV);
+    SafeRelease(R.linSRV);
+    SafeRelease(R.linCopy);
+    SafeRelease(R.linTex);
+    R.linCand = nullptr;
+    SafeRelease(R.depthSRV);
+    SafeRelease(R.depthCopy);
+    SafeRelease(R.depthTex);
+    R.dsvCountN = 0;
+    R.curRT0 = R.curDSV = nullptr;
+}
+
+// ================================================================== shader compilation
+using D3DCompileFn = HRESULT(WINAPI*)(LPCVOID, SIZE_T, LPCSTR, const D3D_SHADER_MACRO*, ID3DInclude*, LPCSTR, LPCSTR, UINT, UINT,
+                                      ID3DBlob**, ID3DBlob**);
+static D3DCompileFn g_compile = nullptr;
+
+static ID3DBlob* Compile(const char* entry, const char* target) {
+    ID3DBlob *code = nullptr, *err = nullptr;
+    HRESULT hr = g_compile(kShaderSource, sizeof(kShaderSource) - 1, "NieRWeather.hlsl", nullptr, nullptr, entry, target,
+                           D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &err);
+    if (FAILED(hr)) {
+        Log("shader %s failed: %s", entry, err ? (const char*)err->GetBufferPointer() : "?");
+        SafeRelease(err);
+        return nullptr;
+    }
+    SafeRelease(err);
+    return code;
+}
+
+static bool CreatePipeline() {
+    HMODULE dc = LoadLibraryExW(L"d3dcompiler_47.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!dc) { Log("render: d3dcompiler_47.dll not found"); return false; }
+    g_compile = (D3DCompileFn)GetProcAddress(dc, "D3DCompile");
+    if (!g_compile) return false;
+
+    struct { const char* e; bool vs; void** out; } list[] = {
+        {"VS_Fullscreen", true, (void**)&R.vsFull}, {"VS_Particles", true, (void**)&R.vsPart},
+        {"PS_Atmosphere", false, (void**)&R.psAtmos}, {"PS_Particles", false, (void**)&R.psPart},
+        {"PS_Openness", false, (void**)&R.psOpen}, {"PS_DebugDepth", false, (void**)&R.psDbgDepth},
+        {"PS_DebugOpen", false, (void**)&R.psDbgOpen},
+    };
+    for (auto& s : list) {
+        ID3DBlob* b = Compile(s.e, s.vs ? "vs_5_0" : "ps_5_0");
+        if (!b) return false;
+        HRESULT hr = s.vs ? R.dev->CreateVertexShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, (ID3D11VertexShader**)s.out)
+                          : R.dev->CreatePixelShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, (ID3D11PixelShader**)s.out);
+        b->Release();
+        if (FAILED(hr)) { Log("render: create shader %s failed 0x%08lx", s.e, hr); return false; }
+    }
+
+    D3D11_BUFFER_DESC bd = {};
+    bd.ByteWidth = 512;
+    bd.Usage = D3D11_USAGE_DYNAMIC;
+    bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+    if (FAILED(R.dev->CreateBuffer(&bd, nullptr, &R.cb))) return false;
+
+    D3D11_BLEND_DESC bl = {};
+    bl.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+    R.dev->CreateBlendState(&bl, &R.blendOff);
+    bl.RenderTarget[0].BlendEnable = TRUE;
+    bl.RenderTarget[0].SrcBlend = D3D11_BLEND_SRC_ALPHA;
+    bl.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
+    bl.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
+    bl.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ZERO;
+    bl.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ONE;
+    bl.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
+    bl.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_RED | D3D11_COLOR_WRITE_ENABLE_GREEN | D3D11_COLOR_WRITE_ENABLE_BLUE;
+    R.dev->CreateBlendState(&bl, &R.blendAlpha);
+
+    D3D11_DEPTH_STENCIL_DESC ds = {};
+    R.dev->CreateDepthStencilState(&ds, &R.dsOff);
+    ds.DepthEnable = TRUE;
+    ds.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
+    ds.DepthFunc = D3D11_COMPARISON_LESS_EQUAL;
+    R.dev->CreateDepthStencilState(&ds, &R.dsTestLE);
+    ds.DepthFunc = D3D11_COMPARISON_GREATER_EQUAL;
+    R.dev->CreateDepthStencilState(&ds, &R.dsTestGE);
+    D3D11_RASTERIZER_DESC rs = {};
+    rs.FillMode = D3D11_FILL_SOLID;
+    rs.CullMode = D3D11_CULL_NONE;
+    rs.DepthClipEnable = FALSE;
+    R.dev->CreateRasterizerState(&rs, &R.rsNoCull);
+    D3D11_SAMPLER_DESC sd = {};
+    sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+    sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+    sd.MaxLOD = D3D11_FLOAT32_MAX;
+    R.dev->CreateSamplerState(&sd, &R.samp);
+
+    D3D11_TEXTURE2D_DESC td = {};
+    td.Width = td.Height = 1;
+    td.MipLevels = td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    if (FAILED(R.dev->CreateTexture2D(&td, nullptr, &R.openTex))) return false;
+    R.dev->CreateRenderTargetView(R.openTex, nullptr, &R.openRTV);
+    R.dev->CreateShaderResourceView(R.openTex, nullptr, &R.openSRV);
+    td.Usage = D3D11_USAGE_STAGING;
+    td.BindFlags = 0;
+    td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    for (auto& s : R.openStaging)
+        if (FAILED(R.dev->CreateTexture2D(&td, nullptr, &s))) return false;
+    Log("render: pipeline created");
+    return true;
+}
+
+// ================================================================== formats
+static DXGI_FORMAT TypedColor(DXGI_FORMAT f) {
+    switch (f) {
+        case DXGI_FORMAT_R8G8B8A8_TYPELESS: return DXGI_FORMAT_R8G8B8A8_UNORM;
+        case DXGI_FORMAT_B8G8R8A8_TYPELESS: return DXGI_FORMAT_B8G8R8A8_UNORM;
+        case DXGI_FORMAT_B8G8R8X8_TYPELESS: return DXGI_FORMAT_B8G8R8X8_UNORM;
+        case DXGI_FORMAT_R10G10B10A2_TYPELESS: return DXGI_FORMAT_R10G10B10A2_UNORM;
+        case DXGI_FORMAT_R16G16B16A16_TYPELESS: return DXGI_FORMAT_R16G16B16A16_FLOAT;
+        default: return f;
+    }
+}
+static DXGI_FORMAT DepthSRVFormat(DXGI_FORMAT f) {
+    switch (f) {
+        case DXGI_FORMAT_R24G8_TYPELESS: case DXGI_FORMAT_D24_UNORM_S8_UINT: return DXGI_FORMAT_R24_UNORM_X8_TYPELESS;
+        case DXGI_FORMAT_R32_TYPELESS: case DXGI_FORMAT_D32_FLOAT: return DXGI_FORMAT_R32_FLOAT;
+        case DXGI_FORMAT_R32G8X24_TYPELESS: case DXGI_FORMAT_D32_FLOAT_S8X24_UINT: return DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS;
+        case DXGI_FORMAT_R16_TYPELESS: case DXGI_FORMAT_D16_UNORM: return DXGI_FORMAT_R16_UNORM;
+        default: return DXGI_FORMAT_UNKNOWN;
+    }
+}
+static DXGI_FORMAT DepthTypeless(DXGI_FORMAT f) {
+    switch (f) {
+        case DXGI_FORMAT_D24_UNORM_S8_UINT: return DXGI_FORMAT_R24G8_TYPELESS;
+        case DXGI_FORMAT_D32_FLOAT: return DXGI_FORMAT_R32_TYPELESS;
+        case DXGI_FORMAT_D32_FLOAT_S8X24_UINT: return DXGI_FORMAT_R32G8X24_TYPELESS;
+        case DXGI_FORMAT_D16_UNORM: return DXGI_FORMAT_R16_TYPELESS;
+        default: return f;
+    }
+}
+
+// ================================================================== size-dependent resources
+static bool EnsureBackbuffer() {
+    if (R.backbuffer) return true;
+    if (FAILED(R.swap->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&R.backbuffer))) return false;
+    R.backbuffer->GetDesc(&R.bbDesc);
+    D3D11_RENDER_TARGET_VIEW_DESC rd = {};
+    rd.Format = TypedColor(R.bbDesc.Format);
+    rd.ViewDimension = R.bbDesc.SampleDesc.Count > 1 ? D3D11_RTV_DIMENSION_TEXTURE2DMS : D3D11_RTV_DIMENSION_TEXTURE2D;
+    if (FAILED(R.dev->CreateRenderTargetView(R.backbuffer, &rd, &R.bbRTV))) { Log("render: backbuffer RTV failed"); return false; }
+    Log("render: backbuffer %ux%u format %d samples %u", R.bbDesc.Width, R.bbDesc.Height, (int)R.bbDesc.Format,
+        R.bbDesc.SampleDesc.Count);
+    return true;
+}
+
+// A shader-readable copy of `target` (the texture weather is drawn into), recreated when its format/size changes.
+static bool EnsureSceneCopy(ID3D11Texture2D* target) {
+    D3D11_TEXTURE2D_DESC td;
+    target->GetDesc(&td);
+    if (td.SampleDesc.Count != 1) return false;
+    if (R.sceneCopy && R.sceneCopyDesc.Width == td.Width && R.sceneCopyDesc.Height == td.Height && R.sceneCopyDesc.Format == td.Format)
+        return true;
+    SafeRelease(R.sceneSRV);
+    SafeRelease(R.sceneCopy);
+    D3D11_TEXTURE2D_DESC cd = td;
+    cd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    cd.Usage = D3D11_USAGE_DEFAULT;
+    cd.CPUAccessFlags = 0;
+    cd.MiscFlags = 0;
+    cd.MipLevels = 1;
+    if (FAILED(R.dev->CreateTexture2D(&cd, nullptr, &R.sceneCopy))) return false;
+    D3D11_SHADER_RESOURCE_VIEW_DESC sd = {};
+    sd.Format = TypedColor(cd.Format);
+    sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+    sd.Texture2D.MipLevels = 1;
+    if (FAILED(R.dev->CreateShaderResourceView(R.sceneCopy, &sd, &R.sceneSRV))) { SafeRelease(R.sceneCopy); return false; }
+    R.sceneCopyDesc = td;
+    Log("render: scene copy %ux%u format %d", td.Width, td.Height, (int)td.Format);
+    return true;
+}
+
+static void ChooseDepth(ID3D11Resource* res) {
+    if (!res) return;
+    ID3D11Texture2D* tex = nullptr;
+    if (FAILED(res->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&tex))) return;
+    if (tex == R.depthTex) { tex->Release(); return; }
+    SafeRelease(R.depthSRV);
+    SafeRelease(R.depthCopy);
+    SafeRelease(R.depthTex);
+    R.depthTex = tex;
+    tex->GetDesc(&R.depthDesc);
+    DXGI_FORMAT srvFmt = DepthSRVFormat(R.depthDesc.Format);
+    Log("render: scene depth %ux%u format %d samples %u bind 0x%x", R.depthDesc.Width, R.depthDesc.Height,
+        (int)R.depthDesc.Format, R.depthDesc.SampleDesc.Count, R.depthDesc.BindFlags);
+    if (srvFmt == DXGI_FORMAT_UNKNOWN || R.depthDesc.SampleDesc.Count > 1) {
+        Log("render: depth format/MSAA unsupported - particles will not be occluded");
+        return;
+    }
+    D3D11_SHADER_RESOURCE_VIEW_DESC sd = {};
+    sd.Format = srvFmt;
+    sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+    sd.Texture2D.MipLevels = 1;
+    R.depthNeedsCopy = !(R.depthDesc.BindFlags & D3D11_BIND_SHADER_RESOURCE) ||
+                       R.depthDesc.Format == DXGI_FORMAT_D24_UNORM_S8_UINT || R.depthDesc.Format == DXGI_FORMAT_D32_FLOAT ||
+                       R.depthDesc.Format == DXGI_FORMAT_D32_FLOAT_S8X24_UINT || R.depthDesc.Format == DXGI_FORMAT_D16_UNORM;
+    if (!R.depthNeedsCopy) {
+        if (FAILED(R.dev->CreateShaderResourceView(R.depthTex, &sd, &R.depthSRV))) R.depthNeedsCopy = true;
+    }
+    if (R.depthNeedsCopy) {
+        Log("render: scene depth is not shader-readable; using hardware depth test + linear depth target instead");
+        return;
+        D3D11_TEXTURE2D_DESC cd = R.depthDesc;
+        cd.Format = DepthTypeless(cd.Format);
+        cd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        cd.MiscFlags = 0;
+        cd.Usage = D3D11_USAGE_DEFAULT;
+        cd.CPUAccessFlags = 0;
+        if (FAILED(R.dev->CreateTexture2D(&cd, nullptr, &R.depthCopy)) ||
+            FAILED(R.dev->CreateShaderResourceView(R.depthCopy, &sd, &R.depthSRV))) {
+            Log("render: could not create depth copy - particles will not be occluded");
+            SafeRelease(R.depthCopy);
+            SafeRelease(R.depthSRV);
+        } else {
+            Log("render: using depth copy (game depth has no SRV binding)");
+        }
+    }
+}
+
+// ================================================================== state backup
+struct StateBackup {
+    ID3D11RenderTargetView* rtv[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT] = {};
+    ID3D11DepthStencilView* dsv = nullptr;
+    ID3D11BlendState* blend = nullptr; float blendFactor[4]; UINT sampleMask = 0;
+    ID3D11DepthStencilState* ds = nullptr; UINT stencilRef = 0;
+    ID3D11RasterizerState* rs = nullptr;
+    D3D11_VIEWPORT vp[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE]; UINT vpN = D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
+    ID3D11InputLayout* layout = nullptr; D3D11_PRIMITIVE_TOPOLOGY topo{};
+    ID3D11Buffer* vb = nullptr; UINT vbStride = 0, vbOffset = 0;
+    ID3D11Buffer* ib = nullptr; DXGI_FORMAT ibFmt{}; UINT ibOffset = 0;
+    ID3D11VertexShader* vs = nullptr; ID3D11PixelShader* ps = nullptr; ID3D11GeometryShader* gs = nullptr;
+    ID3D11HullShader* hs = nullptr; ID3D11DomainShader* dsh = nullptr;
+    ID3D11Buffer* vsCB = nullptr; ID3D11Buffer* psCB = nullptr;
+    ID3D11ShaderResourceView* psSRV[3] = {}; ID3D11ShaderResourceView* vsSRV[3] = {};
+    ID3D11SamplerState* psSamp = nullptr;
+
+    void Save(ID3D11DeviceContext* c) {
+        c->OMGetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, rtv, &dsv);
+        c->OMGetBlendState(&blend, blendFactor, &sampleMask);
+        c->OMGetDepthStencilState(&ds, &stencilRef);
+        c->RSGetState(&rs);
+        c->RSGetViewports(&vpN, vp);
+        c->IAGetInputLayout(&layout);
+        c->IAGetPrimitiveTopology(&topo);
+        c->IAGetVertexBuffers(0, 1, &vb, &vbStride, &vbOffset);
+        c->IAGetIndexBuffer(&ib, &ibFmt, &ibOffset);
+        c->VSGetShader(&vs, nullptr, nullptr);
+        c->PSGetShader(&ps, nullptr, nullptr);
+        c->GSGetShader(&gs, nullptr, nullptr);
+        c->HSGetShader(&hs, nullptr, nullptr);
+        c->DSGetShader(&dsh, nullptr, nullptr);
+        c->VSGetConstantBuffers(0, 1, &vsCB);
+        c->PSGetConstantBuffers(0, 1, &psCB);
+        c->PSGetShaderResources(0, 3, psSRV);
+        c->VSGetShaderResources(0, 3, vsSRV);
+        c->PSGetSamplers(0, 1, &psSamp);
+    }
+    void Restore(ID3D11DeviceContext* c) {
+        ID3D11ShaderResourceView* nullSRV[3] = {};
+        c->PSSetShaderResources(0, 3, nullSRV);
+        c->VSSetShaderResources(0, 3, nullSRV);
+        oOMSetRT(c, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, rtv, dsv);
+        c->OMSetBlendState(blend, blendFactor, sampleMask);
+        c->OMSetDepthStencilState(ds, stencilRef);
+        c->RSSetState(rs);
+        c->RSSetViewports(vpN, vp);
+        c->IASetInputLayout(layout);
+        c->IASetPrimitiveTopology(topo);
+        c->IASetVertexBuffers(0, 1, &vb, &vbStride, &vbOffset);
+        c->IASetIndexBuffer(ib, ibFmt, ibOffset);
+        c->VSSetShader(vs, nullptr, 0);
+        c->PSSetShader(ps, nullptr, 0);
+        c->GSSetShader(gs, nullptr, 0);
+        c->HSSetShader(hs, nullptr, 0);
+        c->DSSetShader(dsh, nullptr, 0);
+        c->VSSetConstantBuffers(0, 1, &vsCB);
+        c->PSSetConstantBuffers(0, 1, &psCB);
+        c->PSSetShaderResources(0, 3, psSRV);
+        c->VSSetShaderResources(0, 3, vsSRV);
+        c->PSSetSamplers(0, 1, &psSamp);
+        for (auto& r : rtv) SafeRelease(r);
+        SafeRelease(dsv); SafeRelease(blend); SafeRelease(ds); SafeRelease(rs); SafeRelease(layout);
+        SafeRelease(vb); SafeRelease(ib); SafeRelease(vs); SafeRelease(ps); SafeRelease(gs); SafeRelease(hs); SafeRelease(dsh);
+        SafeRelease(vsCB); SafeRelease(psCB); SafeRelease(psSRV[0]); SafeRelease(psSRV[1]); SafeRelease(psSRV[2]);
+        SafeRelease(vsSRV[0]); SafeRelease(vsSRV[1]); SafeRelease(vsSRV[2]); SafeRelease(psSamp);
+    }
+};
+
+// ================================================================== drawing
+struct alignas(16) FrameCB {
+    float viewProj[16];
+    float invViewProj[16];
+    float camPosTime[4];
+    float screen[4];
+    float depthSize[4];
+    float depthParams[4];
+    float fog[4];
+    float grade[4];
+    float tint[4];
+    float misc[4];
+    float particle[4];
+    float wind[4];
+};
+
+static void UploadCB(const FrameCB& f) {
+    D3D11_MAPPED_SUBRESOURCE m;
+    if (SUCCEEDED(R.ctx->Map(R.cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
+        memcpy(m.pData, &f, sizeof(f));
+        R.ctx->Unmap(R.cb, 0);
+    }
+}
+
+static void ReadOpenness() {
+    // copy current result, read the one from 2 frames ago without stalling
+    int i = R.openFrame % 3;
+    R.ctx->CopyResource(R.openStaging[i], R.openTex);
+    if (R.openFrame >= 2) {
+        int j = (R.openFrame + 1) % 3;
+        D3D11_MAPPED_SUBRESOURCE m;
+        if (SUCCEEDED(R.ctx->Map(R.openStaging[j], 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m))) {
+            float v = *(const float*)m.pData;
+            R.ctx->Unmap(R.openStaging[j], 0);
+            if (std::isfinite(v)) R.opennessRaw = clamp01(v);
+        }
+    }
+    ++R.openFrame;
+}
+
+// Draws the weather into `targetTex` (the game's HDR scene buffer before bloom/tonemap/UI, or the backbuffer as a fallback).
+static void RenderWeather(ID3D11RenderTargetView* targetRTV, ID3D11Texture2D* targetTex) {
+    if (R.failed || !R.ctx || !targetRTV || !targetTex) return;
+    const WeatherOutput& wo = R.wo;
+    if (!wo.active && R.debugView == 0) return;
+    if (!R.gs.cameraValid) return;
+    if (!EnsureSceneCopy(targetTex)) return;
+
+    t_inOurCode = true;
+    StateBackup sb;
+    sb.Save(R.ctx);
+
+    // depth for shaders: the game's linear depth target (view distance / 10000)
+    bool depthOk = R.linSRV != nullptr;
+    if (depthOk && R.linCopy) R.ctx->CopyResource(R.linCopy, R.linTex);
+    D3D11_TEXTURE2D_DESC ld = {};
+    if (depthOk) R.linTex->GetDesc(&ld);
+    R.ctx->CopyResource(R.sceneCopy, targetTex);
+
+    const GameState& gs = R.gs;
+    const Look& L = wo.look;
+    float strength = fminf(fmaxf(g_cfg.atmosphereStrength, 0.f), 2.f);
+    float s1 = clamp01(strength);
+
+    FrameCB f = {};
+    memcpy(f.viewProj, &gs.viewProj, 64);
+    float4x4 inv;
+    if (Invert(gs.viewProj, &inv)) memcpy(f.invViewProj, &inv, 64);
+    f.camPosTime[0] = gs.camPos.x; f.camPosTime[1] = gs.camPos.y; f.camPosTime[2] = gs.camPos.z; f.camPosTime[3] = R.time;
+    f.screen[0] = (float)R.sceneCopyDesc.Width; f.screen[1] = (float)R.sceneCopyDesc.Height;
+    f.screen[2] = 1.f / f.screen[0]; f.screen[3] = 1.f / f.screen[1];
+    if (depthOk) {
+        f.depthSize[0] = (float)ld.Width; f.depthSize[1] = (float)ld.Height;
+        f.depthSize[2] = 1.f / f.depthSize[0]; f.depthSize[3] = 1.f / f.depthSize[1];
+    }
+    f.depthParams[0] = 1.f; f.depthParams[1] = 10000.f; f.depthParams[2] = 5000.f; f.depthParams[3] = depthOk ? 1.f : 0.f;
+    f.fog[0] = L.fogR; f.fog[1] = L.fogG; f.fog[2] = L.fogB; f.fog[3] = L.fogDensity * strength;
+    f.grade[0] = clamp01(L.desat * strength); f.grade[1] = lerpf(1.f, L.exposure, s1);
+    f.grade[2] = clamp01(L.fogSky * strength); f.grade[3] = clamp01(L.wet * strength);
+    f.tint[0] = lerpf(1.f, L.tintR, s1); f.tint[1] = lerpf(1.f, L.tintG, s1); f.tint[2] = lerpf(1.f, L.tintB, s1); f.tint[3] = wo.flash;
+    f.misc[0] = wo.active ? 1.f : 0.f; f.misc[1] = R.openness; f.misc[2] = (float)R.debugView; f.misc[3] = gs.reversedZ ? 0.f : 1.f;
+
+    // common pipeline
+    ID3D11ShaderResourceView* nullSRV[3] = {};
+    R.ctx->PSSetShaderResources(0, 3, nullSRV);
+    R.ctx->IASetInputLayout(nullptr);
+    R.ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    R.ctx->GSSetShader(nullptr, nullptr, 0);
+    R.ctx->HSSetShader(nullptr, nullptr, 0);
+    R.ctx->DSSetShader(nullptr, nullptr, 0);
+    R.ctx->RSSetState(R.rsNoCull);
+    R.ctx->OMSetDepthStencilState(R.dsOff, 0);
+    R.ctx->VSSetConstantBuffers(0, 1, &R.cb);
+    R.ctx->PSSetConstantBuffers(0, 1, &R.cb);
+    R.ctx->PSSetSamplers(0, 1, &R.samp);
+    R.ctx->VSSetShader(R.vsFull, nullptr, 0);
+    R.ctx->OMSetBlendState(R.blendOff, nullptr, 0xffffffff);
+    UploadCB(f);
+
+    // 1) sky openness + brightness reference (1x1)
+    {
+        D3D11_VIEWPORT v1 = {0, 0, 1, 1, 0, 1};
+        R.ctx->RSSetViewports(1, &v1);
+        oOMSetRT(R.ctx, 1, &R.openRTV, nullptr);
+        ID3D11ShaderResourceView* srvs[2] = {R.sceneSRV, R.linSRV};
+        R.ctx->PSSetShaderResources(0, 2, srvs);
+        R.ctx->PSSetShader(R.psOpen, nullptr, 0);
+        oDraw(R.ctx, 3, 0);
+        R.ctx->PSSetShaderResources(0, 3, nullSRV);
+        ReadOpenness();
+    }
+
+    D3D11_VIEWPORT vp = {0, 0, (float)R.sceneCopyDesc.Width, (float)R.sceneCopyDesc.Height, 0, 1};
+    R.ctx->RSSetViewports(1, &vp);
+    oOMSetRT(R.ctx, 1, &targetRTV, nullptr);
+    ID3D11ShaderResourceView* srvs[3] = {R.sceneSRV, R.linSRV, R.openSRV};
+    R.ctx->PSSetShaderResources(0, 3, srvs);
+    R.ctx->VSSetShaderResources(0, 3, srvs);
+
+    // 2) atmosphere
+    if (wo.active) {
+        R.ctx->PSSetShader(R.psAtmos, nullptr, 0);
+        oDraw(R.ctx, 3, 0);
+    }
+
+    // 3) particles
+    float vis = wo.particleVis * (0.1f + 0.9f * smooth01(R.openness)) * g_cfg.particleDensity;
+    if (wo.active && vis > 0.01f) {
+        R.ctx->OMSetBlendState(R.blendAlpha, nullptr, 0xffffffff);
+        if (R.sceneDSV && targetTex == R.sceneTex) {
+            oOMSetRT(R.ctx, 1, &targetRTV, R.sceneDSV);
+            R.ctx->OMSetDepthStencilState(gs.reversedZ ? R.dsTestGE : R.dsTestLE, 0);
+        }
+        R.ctx->VSSetShader(R.vsPart, nullptr, 0);
+        R.ctx->PSSetShader(R.psPart, nullptr, 0);
+        struct { float amount; int type; int maxCount; float box; float fall; } layers[3] = {
+            {L.rain, 1, 16000, 28.f, 9.5f},
+            {L.snow, 2, 9000, 26.f, 1.3f},
+            {L.sand, 3, 15000, 34.f, 0.f},
+        };
+        for (auto& ly : layers) {
+            float a = ly.amount * vis;
+            if (a <= 0.01f) continue;
+            int count = (int)(ly.maxCount * fminf(a, 2.f));
+            f.particle[0] = (float)ly.type; f.particle[1] = fminf(1.f, a); f.particle[2] = ly.box; f.particle[3] = L.streak;
+            f.wind[0] = L.windX; f.wind[1] = ly.fall; f.wind[2] = L.windZ; f.wind[3] = (float)count;
+            UploadCB(f);
+            oDrawInstanced(R.ctx, 6, count, 0, 0);
+        }
+    }
+
+    // 4) debug views
+    if (R.debugView == 1 || R.debugView == 2) {
+        R.ctx->OMSetBlendState(R.blendOff, nullptr, 0xffffffff);
+        R.ctx->VSSetShader(R.vsFull, nullptr, 0);
+        R.ctx->PSSetShader(R.debugView == 1 ? R.psDbgDepth : R.psDbgOpen, nullptr, 0);
+        oDraw(R.ctx, 3, 0);
+    }
+
+    sb.Restore(R.ctx);
+    t_inOurCode = false;
+}
+
+// ================================================================== frame tracking hooks
+static int ResLabel(void* p) {
+    static void* seen[128];
+    static int n = 0;
+    if (!p) return -1;
+    for (int i = 0; i < n; ++i)
+        if (seen[i] == p) return i;
+    if (n < 128) seen[n] = p;
+    return n < 128 ? n++ : 127;
+}
+
+static void LogBind(ID3D11Resource* rt0, ID3D11DepthStencilView* dsv) {
+    if (R.logFramesLeft <= 0) return;
+    D3D11_TEXTURE2D_DESC d = {};
+    ID3D11Texture2D* t = nullptr;
+    if (rt0 && SUCCEEDED(rt0->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&t))) { t->GetDesc(&d); t->Release(); }
+    ID3D11Resource* ds = nullptr;
+    if (dsv) { dsv->GetResource(&ds); ds->Release(); }
+    Log("  [frame] %4d draws | bind T%-3d %4ux%-4u f%-2d  D%d%s", R.logDrawsSinceBind, ResLabel(rt0), d.Width, d.Height, (int)d.Format,
+        ResLabel(ds), rt0 && rt0 == R.backbuffer ? "  <BACKBUFFER>" : "");
+    R.logDrawsSinceBind = 0;
+}
+
+static bool IsFloatColor(DXGI_FORMAT f) {
+    return f == DXGI_FORMAT_R11G11B10_FLOAT || f == DXGI_FORMAT_R16G16B16A16_FLOAT || f == DXGI_FORMAT_R32G32B32A32_FLOAT;
+}
+
+// Injection point: the game renders opaque + transparent geometry into a screen-sized float target with the scene
+// depth bound, then binds a half-resolution target to start bloom. Weather goes into that float target right there,
+// so the game's own bloom, tonemapping and HUD are applied on top.
+static void OnBind(UINT n, ID3D11RenderTargetView* const* rtvs, ID3D11DepthStencilView* dsv) {
+    ID3D11Resource* rt0 = nullptr;
+    if (n > 0 && rtvs && rtvs[0]) { rtvs[0]->GetResource(&rt0); rt0->Release(); }
+    ID3D11Resource* ds = nullptr;
+    if (dsv) { dsv->GetResource(&ds); ds->Release(); }
+    LogBind(rt0, dsv);
+
+    if (!R.usePresentMode && R.backbuffer && rt0) {
+        ID3D11Texture2D* t = nullptr;
+        if (SUCCEEDED(rt0->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&t))) {
+            D3D11_TEXTURE2D_DESC d;
+            t->GetDesc(&d);
+            bool screen = d.Width == R.bbDesc.Width && d.Height == R.bbDesc.Height;
+            bool half = (d.Width == R.bbDesc.Width / 2 || d.Width == (R.bbDesc.Width + 1) / 2) &&
+                        (d.Height == R.bbDesc.Height / 2 || d.Height == (R.bbDesc.Height + 1) / 2);
+            if (screen && ds && ds == R.depthTex && d.Format == DXGI_FORMAT_R32_FLOAT && d.SampleDesc.Count == 1) {
+                if (R.linCand != rt0) { R.linCand = rt0; R.linCandDraws = 0; }
+            }
+            if (screen && ds && ds == R.depthTex && IsFloatColor(d.Format) && d.SampleDesc.Count == 1) {
+                if (R.sceneDSV != dsv) {
+                    SafeRelease(R.sceneDSV);
+                    R.sceneDSV = dsv;
+                    R.sceneDSV->AddRef();
+                }
+                if (R.sceneTex != t) {
+                    SafeRelease(R.sceneRTV);
+                    SafeRelease(R.sceneTex);
+                    R.sceneTex = t;
+                    R.sceneTex->AddRef();
+                    R.sceneRTV = rtvs[0];
+                    R.sceneRTV->AddRef();
+                } else if (R.sceneRTV != rtvs[0]) {
+                    SafeRelease(R.sceneRTV);
+                    R.sceneRTV = rtvs[0];
+                    R.sceneRTV->AddRef();
+                }
+            } else if (half && !R.injectedThisFrame && R.sceneRTV && R.sceneTex) {
+                R.injectedThisFrame = true;
+                ++R.sceneFrames;
+                RenderWeather(R.sceneRTV, R.sceneTex);
+            }
+            t->Release();
+        }
+    }
+    R.curRT0 = rt0;
+    R.curDSV = ds;
+}
+
+static void OnDraw() {
+    if (t_inOurCode) return;
+    ++R.logDrawsSinceBind;
+    if (R.curRT0 && R.curRT0 == R.linCand) ++R.linCandDraws;
+    if (R.curDSV) {
+        int i = 0;
+        for (; i < R.dsvCountN; ++i)
+            if (R.dsvCounts[i].res == R.curDSV) { ++R.dsvCounts[i].draws; break; }
+        if (i == R.dsvCountN && R.dsvCountN < 8) {
+            bool screen = false;
+            ID3D11Texture2D* t = nullptr;
+            if (SUCCEEDED(R.curDSV->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&t))) {
+                D3D11_TEXTURE2D_DESC d;
+                t->GetDesc(&d);
+                screen = d.Width == R.bbDesc.Width && d.Height == R.bbDesc.Height;
+                t->Release();
+            }
+            R.dsvCounts[R.dsvCountN++] = {R.curDSV, nullptr, 1, screen};
+        }
+    }
+}
+
+static void STDMETHODCALLTYPE hkOMSetRT(ID3D11DeviceContext* c, UINT n, ID3D11RenderTargetView* const* rtvs, ID3D11DepthStencilView* dsv) {
+    oOMSetRT(c, n, rtvs, dsv);
+    if (!t_inOurCode && c == R.ctx) OnBind(n, rtvs, dsv);
+}
+static void STDMETHODCALLTYPE hkOMSetRTUAV(ID3D11DeviceContext* c, UINT n, ID3D11RenderTargetView* const* rtvs, ID3D11DepthStencilView* dsv,
+                                           UINT s, UINT nu, ID3D11UnorderedAccessView* const* u, const UINT* ic) {
+    oOMSetRTUAV(c, n, rtvs, dsv, s, nu, u, ic);
+    if (!t_inOurCode && c == R.ctx && n != D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL) OnBind(n, rtvs, dsv);
+}
+static void STDMETHODCALLTYPE hkDraw(ID3D11DeviceContext* c, UINT a, UINT b) {
+    oDraw(c, a, b);
+    if (c == R.ctx) OnDraw();
+}
+static void STDMETHODCALLTYPE hkDrawIndexed(ID3D11DeviceContext* c, UINT a, UINT b, INT d) {
+    oDrawIndexed(c, a, b, d);
+    if (c == R.ctx) OnDraw();
+}
+static void STDMETHODCALLTYPE hkDrawInstanced(ID3D11DeviceContext* c, UINT a, UINT b, UINT d, UINT e) {
+    oDrawInstanced(c, a, b, d, e);
+    if (c == R.ctx) OnDraw();
+}
+static void STDMETHODCALLTYPE hkDrawIndexedInstanced(ID3D11DeviceContext* c, UINT a, UINT b, UINT d, INT e, UINT g) {
+    oDrawIndexedInstanced(c, a, b, d, e, g);
+    if (c == R.ctx) OnDraw();
+}
+
+// ---- diagnostic: count calls per context vtable slot (enabled with [Debug] CountContextCalls=1)
+// Thunks and their counters live in the same RWX page, so rip-relative addressing always reaches.
+static volatile int64_t* g_slotCalls = nullptr;  // [160]
+static void** g_diagVtbl = nullptr;
+static void InstallSlotCounters(void** vt, int first, int last) {
+    uint8_t* mem = (uint8_t*)VirtualAlloc(nullptr, 4096 * 3, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+    if (!mem) return;
+    g_slotCalls = (volatile int64_t*)(mem + 4096 * 2);
+    for (int i = first; i <= last && i < 160; ++i) {
+        uint8_t* t = mem + (i - first) * 32;
+        void* orig = vt[i];
+        // inc qword ptr [rip+disp32] ; jmp qword ptr [rip+0] ; dq orig
+        t[0] = 0x48; t[1] = 0xFF; t[2] = 0x05;
+        int32_t disp = (int32_t)((uint8_t*)&g_slotCalls[i] - (t + 7));
+        memcpy(t + 3, &disp, 4);
+        t[7] = 0xFF; t[8] = 0x25; memset(t + 9, 0, 4);
+        memcpy(t + 13, &orig, 8);
+        void* dummy;
+        PatchSlot(vt, i, t, &dummy);
+    }
+    g_diagVtbl = vt;
+    Log("diag: counting calls on context vtable slots %d..%d (vtable %p)", first, last, vt);
+}
+static void DumpSlotCounters(ID3D11DeviceContext* ctx) {
+    if (!g_diagVtbl || !g_slotCalls) return;
+    char line[1024];
+    int n = snprintf(line, sizeof(line), "diag: vptr now %p (patched %p) calls:", *(void**)ctx, g_diagVtbl);
+    for (int i = 0; i < 160 && n < (int)sizeof(line) - 24; ++i) {
+        int64_t c = g_slotCalls[i];
+        if (c) n += snprintf(line + n, sizeof(line) - n, " %d:%lld", i, (long long)c);
+        g_slotCalls[i] = 0;
+    }
+    Log("%s", line);
+}
+static void LogContextInterfaces(ID3D11DeviceContext* ctx) {
+    static const IID* iids[] = {&__uuidof(ID3D11DeviceContext), &__uuidof(ID3D11DeviceContext1)};
+    for (int k = 0; k < 2; ++k) {
+        IUnknown* p = nullptr;
+        if (SUCCEEDED(ctx->QueryInterface(*iids[k], (void**)&p))) {
+            Log("diag: QI context%d -> %p vptr %p (base %p vptr %p)", k, p, *(void**)p, ctx, *(void**)ctx);
+            p->Release();
+        }
+    }
+}
+
+// The engine caches the Draw* function pointers at startup and calls them directly (verified: zero Draw* calls
+// go through the context vtable), so draws are hooked inline with MinHook. Binds still go through the vtable.
+static bool InlineHook(void* target, void* detour, void** orig, const char* name) {
+    MH_STATUS s = MH_CreateHook(target, detour, orig);
+    if (s == MH_OK) s = MH_EnableHook(target);
+    if (s != MH_OK) Log("render: inline hook %s failed (%s)", name, MH_StatusToString(s));
+    return s == MH_OK;
+}
+
+static bool HookContext(ID3D11DeviceContext* ctx) {
+    void** vt = *(void***)ctx;
+    MH_STATUS mi = MH_Initialize();
+    if (mi != MH_OK && mi != MH_ERROR_ALREADY_INITIALIZED) { Log("render: MinHook init failed"); return false; }
+    bool ok = PatchSlot(vt, nw_vt_ctx_omsetrendertargets(), (void*)hkOMSetRT, (void**)&oOMSetRT) &&
+              PatchSlot(vt, nw_vt_ctx_omsetrtuav(), (void*)hkOMSetRTUAV, (void**)&oOMSetRTUAV) &&
+              InlineHook(vt[nw_vt_ctx_draw()], (void*)hkDraw, (void**)&oDraw, "Draw") &&
+              InlineHook(vt[nw_vt_ctx_drawindexed()], (void*)hkDrawIndexed, (void**)&oDrawIndexed, "DrawIndexed") &&
+              InlineHook(vt[nw_vt_ctx_drawinstanced()], (void*)hkDrawInstanced, (void**)&oDrawInstanced, "DrawInstanced") &&
+              InlineHook(vt[nw_vt_ctx_drawindexedinstanced()], (void*)hkDrawIndexedInstanced, (void**)&oDrawIndexedInstanced,
+                         "DrawIndexedInstanced");
+    Log("render: context hooks %s", ok ? "installed" : "FAILED");
+    return ok;
+}
+
+// ================================================================== per-frame update (Present)
+static void PollHotkeys() {
+    if (!g_cfg.hotkeys) return;
+    HWND fg = GetForegroundWindow();
+    DWORD pid = 0;
+    GetWindowThreadProcessId(fg, &pid);
+    if (pid != GetCurrentProcessId()) return;
+    const int keys[4] = {VK_F9, VK_F10, VK_F11, VK_F8};
+    for (int i = 0; i < 4; ++i) {
+        bool down = (GetAsyncKeyState(keys[i]) & 0x8000) != 0;
+        if (down && !R.keyDown[i]) {
+            if (i == 0) g_weather.ForceNext();
+            if (i == 1) g_weather.ForceClear();
+            if (i == 2) { R.debugView = (R.debugView + 1) % 3; Log("debug view %d", R.debugView); }
+            if (i == 3) g_weather.CyclePreviewZone();
+        }
+        R.keyDown[i] = down;
+    }
+}
+
+static void FrameUpdate() {
+    double now = NowSeconds();
+    float dt = R.lastTime > 0 ? (float)(now - R.lastTime) : 0.f;
+    R.lastTime = now;
+    R.time += dt;
+    if (R.time > 3600.f) R.time -= 3600.f;  // keep float precision for particle motion
+
+    GameReadState(&R.gs);
+    PollHotkeys();
+    R.openness = approach(R.openness, R.opennessRaw, dt, 0.6f);
+    R.wo = g_weather.Update(R.gs, dt, R.openness);
+
+    if (auto* s = Synth()) {
+        if (R.wo.audioChanged) {
+            s->setWeather(R.wo.audioType, R.wo.audioIntensity, R.wo.audioFade);
+            Log("audio -> %s intensity %.2f fade %.0fs", wxa::weatherName(R.wo.audioType), R.wo.audioIntensity, R.wo.audioFade);
+        }
+        s->setMasterGain(g_cfg.volume);
+        s->setDuck(R.wo.audioDuck, R.wo.audioDuck > 0.5f ? 0.3f : 1.5f);
+        s->setMuffle(1.f - R.openness, 1.0f);
+        if (R.wo.thunderDelay >= 0.f) AudioScheduleThunder(R.wo.thunderDelay, R.wo.thunderDistance);
+    }
+    AudioTick(dt);
+
+    if (R.gs.worldLoaded && R.gs.cameraValid && R.gs.roomCount > 0) {
+        ++R.framesInWorld;
+        if (R.framesInWorld == 600 && g_cfg.logFrameStructure) { R.logFramesLeft = 2; Log("---- frame structure (2 frames) ----"); }
+        if (g_cfg.drawMode == DrawMode::Auto && !R.usePresentMode && R.framesInWorld == 900 && R.sceneFrames == 0) {
+            R.usePresentMode = true;
+            Log("render: HDR scene injection point not found - switching to Present mode (weather will draw over the HUD)");
+        }
+    }
+    if (now - R.lastStatusLog > 60.0) {
+        R.lastStatusLog = now;
+        char buf[256];
+        Log("status: world=%d cam=%d pos=(%.0f %.0f %.0f) flags=%08x/%08x rooms=%d(%03x..) openness=%.2f depth=%s mode=%s injected=%d | %s",
+            (int)R.gs.worldLoaded, (int)R.gs.cameraValid, R.gs.camPos.x, R.gs.camPos.y, R.gs.camPos.z, R.gs.sta0, R.gs.sta1,
+            R.gs.roomCount, R.gs.roomCount ? R.gs.rooms[0].id : 0, R.openness, R.linSRV ? "yes" : "no",
+            R.usePresentMode ? "present" : "scene", R.sceneFrames, g_weather.DescribeState(buf, sizeof(buf)));
+    }
+}
+
+static void ChooseLinearDepth(ID3D11Resource* res) {
+    ID3D11Texture2D* tex = nullptr;
+    if (FAILED(res->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&tex))) return;
+    if (tex == R.linTex) { tex->Release(); return; }
+    SafeRelease(R.linSRV);
+    SafeRelease(R.linCopy);
+    SafeRelease(R.linTex);
+    R.linTex = tex;
+    D3D11_TEXTURE2D_DESC d;
+    tex->GetDesc(&d);
+    if (d.BindFlags & D3D11_BIND_SHADER_RESOURCE) {
+        R.dev->CreateShaderResourceView(tex, nullptr, &R.linSRV);
+    } else {
+        D3D11_TEXTURE2D_DESC cd = d;
+        cd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        cd.MiscFlags = 0;
+        if (SUCCEEDED(R.dev->CreateTexture2D(&cd, nullptr, &R.linCopy))) R.dev->CreateShaderResourceView(R.linCopy, nullptr, &R.linSRV);
+    }
+    Log("render: linear depth target %ux%u format %d bind 0x%x -> %s", d.Width, d.Height, (int)d.Format, d.BindFlags,
+        R.linSRV ? (R.linCopy ? "copy" : "direct SRV") : "FAILED");
+}
+
+// Debug: log raw values of the linear depth target at a few screen points (centre, top, bottom, left, right).
+static void ProbeLinearDepth() {
+    static int probes = 0;
+    if (!R.linTex || !g_cfg.logFrameStructure || probes >= 3) return;
+    double now = NowSeconds();
+    if (now - R.lastProbe < 5.0) return;
+    R.lastProbe = now;
+    if (!R.probeStaging) {
+        D3D11_TEXTURE2D_DESC sd = {};
+        sd.Width = 5; sd.Height = 1; sd.MipLevels = sd.ArraySize = 1;
+        sd.Format = DXGI_FORMAT_R32_FLOAT; sd.SampleDesc.Count = 1;
+        sd.Usage = D3D11_USAGE_STAGING; sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        if (FAILED(R.dev->CreateTexture2D(&sd, nullptr, &R.probeStaging))) return;
+    }
+    D3D11_TEXTURE2D_DESC d;
+    R.linTex->GetDesc(&d);
+    UINT pts[5][2] = {{d.Width / 2, d.Height / 2}, {d.Width / 2, d.Height / 20}, {d.Width / 2, d.Height - d.Height / 20},
+                      {d.Width / 20, d.Height / 2}, {d.Width - d.Width / 20, d.Height / 2}};
+    t_inOurCode = true;
+    for (int i = 0; i < 5; ++i) {
+        D3D11_BOX b = {pts[i][0], pts[i][1], 0, pts[i][0] + 1, pts[i][1] + 1, 1};
+        R.ctx->CopySubresourceRegion(R.probeStaging, 0, i, 0, 0, R.linTex, 0, &b);
+    }
+    D3D11_MAPPED_SUBRESOURCE m;
+    if (SUCCEEDED(R.ctx->Map(R.probeStaging, 0, D3D11_MAP_READ, 0, &m))) {
+        const float* v = (const float*)m.pData;
+        ++probes;
+        Log("probe lin-depth: centre %.5g top %.5g bottom %.5g left %.5g right %.5g | near %.3f far %.1f P22 %.6f P32 %.6f rev %d",
+            v[0], v[1], v[2], v[3], v[4], R.gs.nearZ, R.gs.farZ, R.gs.depthP22, R.gs.depthP32, (int)R.gs.reversedZ);
+        R.ctx->Unmap(R.probeStaging, 0);
+    }
+    t_inOurCode = false;
+}
+
+static void EndFrame() {
+    if (R.linCand && R.linCandDraws > 50) ChooseLinearDepth(R.linCand);
+    R.linCandDraws = 0;
+    ProbeLinearDepth();
+    // pick the depth buffer with the most draws this frame as the scene depth
+    int best = -1;
+    for (int i = 0; i < R.dsvCountN; ++i)
+        if (R.dsvCounts[i].screenSized && (best < 0 || R.dsvCounts[i].draws > R.dsvCounts[best].draws)) best = i;
+    if (best >= 0 && R.dsvCounts[best].draws > 50) ChooseDepth(R.dsvCounts[best].res);
+    R.dsvCountN = 0;
+    R.injectedThisFrame = false;
+    if (R.logFramesLeft > 0) { Log("  [frame] draws=%d | PRESENT", R.logDrawsSinceBind); --R.logFramesLeft; DumpSlotCounters(R.ctx); }
+    else if (g_cfg.countContextCalls && (R.openFrame % 300) == 5) DumpSlotCounters(R.ctx);
+    R.logDrawsSinceBind = 0;
+}
+
+static void OnPresent(IDXGISwapChain* sc) {
+    if (!R.presentSeen) {
+        R.presentSeen = true;
+        Log("render: first Present seen (swapchain %p)", sc);
+    }
+    if (R.failed) return;
+    if (!R.dev) {
+        if (FAILED(sc->GetDevice(__uuidof(ID3D11Device), (void**)&R.dev))) { R.failed = true; Log("render: not a D3D11 swapchain"); return; }
+        R.dev->GetImmediateContext(&R.ctx);
+        R.swap = sc;
+        if (!CreatePipeline() || !HookContext(R.ctx)) { R.failed = true; Log("render: disabled"); return; }
+        if (g_cfg.countContextCalls) { LogContextInterfaces(R.ctx); InstallSlotCounters(*(void***)R.ctx, 7, 114); }
+        if (g_cfg.drawMode == DrawMode::Present) R.usePresentMode = true;
+        if (g_cfg.debugView) R.debugView = g_cfg.debugView;
+    }
+    if (sc != R.swap) return;  // secondary swapchains (e.g. overlays)
+    EnsureBackbuffer();
+    FrameUpdate();
+    if (!R.injectedThisFrame && R.usePresentMode) RenderWeather(R.bbRTV, R.backbuffer);
+    EndFrame();
+}
+
+static HRESULT STDMETHODCALLTYPE hkPresent(IDXGISwapChain* sc, UINT sync, UINT flags) {
+    if (!(flags & DXGI_PRESENT_TEST)) OnPresent(sc);
+    return oPresent(sc, sync, flags);
+}
+static HRESULT STDMETHODCALLTYPE hkPresent1(IDXGISwapChain1* sc, UINT sync, UINT flags, const DXGI_PRESENT_PARAMETERS* p) {
+    if (!(flags & DXGI_PRESENT_TEST)) OnPresent(sc);
+    return oPresent1(sc, sync, flags, p);
+}
+static HRESULT STDMETHODCALLTYPE hkResize(IDXGISwapChain* sc, UINT n, UINT w, UINT h, DXGI_FORMAT f, UINT fl) {
+    if (sc == R.swap) {
+        ReleaseSizeDependent();
+        Log("render: ResizeBuffers %ux%u", w, h);
+    }
+    return oResize(sc, n, w, h, f, fl);
+}
+
+// ================================================================== install
+static LRESULT CALLBACK DummyProc(HWND h, UINT m, WPARAM w, LPARAM l) { return DefWindowProcW(h, m, w, l); }
+
+bool RenderInstallHooks() {
+    WNDCLASSW wc = {};
+    wc.lpfnWndProc = DummyProc;
+    wc.hInstance = GetModuleHandleW(nullptr);
+    wc.lpszClassName = L"NieRWeatherDummy";
+    RegisterClassW(&wc);
+    HWND hwnd = CreateWindowW(wc.lpszClassName, L"", WS_OVERLAPPEDWINDOW, 0, 0, 64, 64, nullptr, nullptr, wc.hInstance, nullptr);
+
+    wchar_t sys[MAX_PATH];
+    GetSystemDirectoryW(sys, MAX_PATH);
+    wcscat(sys, L"\\d3d11.dll");
+    HMODULE d3d = LoadLibraryW(sys);
+    auto create = d3d ? (PFN_D3D11_CREATE_DEVICE_AND_SWAP_CHAIN)GetProcAddress(d3d, "D3D11CreateDeviceAndSwapChain") : nullptr;
+    if (!create) { Log("render: system d3d11.dll unavailable"); return false; }
+
+    DXGI_SWAP_CHAIN_DESC sd = {};
+    sd.BufferCount = 1;
+    sd.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    sd.BufferDesc.Width = 64;
+    sd.BufferDesc.Height = 64;
+    sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+    sd.OutputWindow = hwnd;
+    sd.SampleDesc.Count = 1;
+    sd.Windowed = TRUE;
+    sd.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
+    IDXGISwapChain* sc = nullptr;
+    ID3D11Device* dev = nullptr;
+    ID3D11DeviceContext* ctx = nullptr;
+    D3D_FEATURE_LEVEL fl;
+    HRESULT hr = create(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &sd, &sc, &dev, &fl, &ctx);
+    if (FAILED(hr)) {
+        hr = create(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &sd, &sc, &dev, &fl, &ctx);
+    }
+    if (FAILED(hr)) { Log("render: dummy device failed 0x%08lx", hr); DestroyWindow(hwnd); return false; }
+
+    void** vt = *(void***)sc;
+    bool ok = PatchSlot(vt, nw_vt_swapchain_present(), (void*)hkPresent, (void**)&oPresent) &&
+              PatchSlot(vt, nw_vt_swapchain_resizebuffers(), (void*)hkResize, (void**)&oResize);
+    IDXGISwapChain1* sc1 = nullptr;
+    if (ok && SUCCEEDED(sc->QueryInterface(__uuidof(IDXGISwapChain1), (void**)&sc1))) {
+        void** vt1 = *(void***)sc1;
+        ok = PatchSlot(vt1, nw_vt_swapchain_present1(), (void*)hkPresent1, (void**)&oPresent1);
+        sc1->Release();
+    }
+    ctx->Release();
+    dev->Release();
+    sc->Release();
+    DestroyWindow(hwnd);
+    Log("render: swapchain hooks %s (Present slot %d, Present1 slot %d, ResizeBuffers slot %d)", ok ? "installed" : "FAILED",
+        nw_vt_swapchain_present(), nw_vt_swapchain_present1(), nw_vt_swapchain_resizebuffers());
+    return ok;
+}
+
+}  // namespace nw
+
+
+
+
+
