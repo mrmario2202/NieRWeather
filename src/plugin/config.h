@@ -32,7 +32,7 @@ struct Config {
     // [Visual]
     float particleDensity = 1.0f; // 0..2
     float atmosphereStrength = 1.0f;
-    bool wetFootsteps = true;      // splashy/crunchy footstep sounds on wet ground or snow
+    bool wetFootsteps = false;     // splashy/crunchy footstep sounds on wet ground or snow
     float footstepVolume = 1.0f;
     bool characterWetness = true; // soak 2B/partner in rain via the game's wet system
 
