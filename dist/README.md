@@ -12,9 +12,9 @@ Purely visual: no gameplay changes.
 | Desert | Sandstorm | gusting wind, grit |
 | Forest Kingdom | Mist + light drizzle | drizzle on leaves |
 | Flooded City | Sea storm with lightning | storm, surf, thunder |
+| Factory (off by default), Bunker, Tower, Copied City, underground areas | none | none |
 
 During rain the ground gets wet: darker, faintly reflective surfaces, and puddles on flat smooth ground that grow over about a minute of rain, reflect the scene (screen-space reflections) with raindrop ripples, and dry over a few minutes after the rain ends. Measured cost of the whole weather pass: ~0.7 ms per frame at 2048x1280.
-| Factory (off by default), Bunker, Tower, Copied City, underground areas | none | none |
 
 Weather is rolled every ~20 minutes of outdoor play (25% chance), lasts 5-15 minutes and fades in/out over 60 s.
 It never starts during cutscenes, movies, hacking, flight-unit sections or menus, and fades out quickly if one begins.
