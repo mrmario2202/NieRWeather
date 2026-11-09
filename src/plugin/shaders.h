@@ -20,6 +20,7 @@ cbuffer Frame : register(b0)
     float4 gWind;            // x, z wind (m/s), y fall speed, w particle count
     float4 gProj;            // P00, P11, P20, P21 of the game's projection (view pos from depth)
     float4 gWet;             // x surface wetness, y puddle level, z ripple strength, w openness
+    float4 gPlayer;          // xyz followed character position (feet), w valid
 };
 
 Texture2D<float4> gScene : register(t0);
@@ -331,6 +332,8 @@ PartOut VS_Splash(uint vid, uint iid)
     float3 n = normalize(cross(pd - p, pr - p));
     if (n.y < 0) n = -n;
     ok = ok && n.y > 0.8 && length(pr - p) < 0.5 && length(pd - p) < 0.5;   // flat ground, not an edge
+    // not on the player character (arms, skirt...): reject points inside a cylinder around them above foot level
+    if (gPlayer.w > 0.5 && length(p.xz - gPlayer.xz) < 0.7 && p.y > gPlayer.y + 0.12) ok = false;
 
     uint corner = vid % 6u;
     float2 q = float2((corner == 1 || corner == 2 || corner == 4) ? 1 : -1,

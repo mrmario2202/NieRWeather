@@ -31,6 +31,7 @@ struct Config {
     // [Visual]
     float particleDensity = 1.0f; // 0..2
     float atmosphereStrength = 1.0f;
+    bool characterWetness = true; // soak 2B/partner in rain via the game's wet system
 
     // [Debug]
     char forceWeather[32] = "";   // e.g. "rain", "snow", "sandstorm" - forces an event immediately

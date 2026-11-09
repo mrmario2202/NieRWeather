@@ -52,6 +52,8 @@ static const char* kDefaultIni =
     "ParticleDensity=1.0\n"
     "; Multiplies fog / colour changes (0.0 - 2.0)\n"
     "AtmosphereStrength=1.0\n"
+    "; 2B (and a partner) get soaked in the rain using the game's own wetness effect, and dry off afterwards\n"
+    "CharacterWetness=1\n"
     "\n"
     "[Debug]\n"
     "; Force an event at startup for testing: rain, snow (City Ruins look), or leave empty\n"
@@ -109,6 +111,7 @@ void LoadConfig() {
 
     c.particleDensity = GetF("Visual", "ParticleDensity", 1.f, 0.f, 2.f);
     c.atmosphereStrength = GetF("Visual", "AtmosphereStrength", 1.f, 0.f, 2.f);
+    c.characterWetness = GetB("Visual", "CharacterWetness", true);
 
     std::string fw = GetStr("Debug", "ForceWeather", "");
     strncpy(c.forceWeather, fw.c_str(), sizeof(c.forceWeather) - 1);

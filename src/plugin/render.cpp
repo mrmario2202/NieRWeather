@@ -152,6 +152,8 @@ struct Renderer {
     double lastTime = 0;
     float time = 0;
     double lastStatusLog = 0;
+    float wetTimer = 0;
+    int wetCalls = 0;
     bool keyDown[4] = {};
     int debugView = 0;
     bool presentSeen = false;
@@ -482,6 +484,7 @@ struct alignas(16) FrameCB {
     float wind[4];
     float proj[4];
     float wet[4];
+    float player[4];
 };
 
 static void UploadCB(const FrameCB& f) {
@@ -546,6 +549,7 @@ static void RenderWeather(ID3D11RenderTargetView* targetRTV, ID3D11Texture2D* ta
     f.wet[1] = clamp01(wo.groundWet * 1.4f * cover);   // City Ruins rain (wet 0.7) -> full puddles
     f.wet[2] = clamp01(L.rain * 1.5f);
     f.wet[3] = R.openness;
+    f.player[0] = gs.playerPos.x; f.player[1] = gs.playerPos.y; f.player[2] = gs.playerPos.z; f.player[3] = gs.playerValid ? 1.f : 0.f;
     f.camPosTime[0] = gs.camPos.x; f.camPosTime[1] = gs.camPos.y; f.camPosTime[2] = gs.camPos.z; f.camPosTime[3] = R.time;
     f.screen[0] = (float)R.sceneCopyDesc.Width; f.screen[1] = (float)R.sceneCopyDesc.Height;
     f.screen[2] = 1.f / f.screen[0]; f.screen[3] = 1.f / f.screen[1];
@@ -900,6 +904,18 @@ static void FrameUpdate() {
     }
     AudioTick(dt);
 
+    // characters get soaked through the game's own wetness system while standing in the rain
+    if (g_cfg.characterWetness && GameWetAvailable()) {
+        R.wetTimer -= dt;
+        bool raining = R.wo.look.rain > 0.15f && R.openness > 0.5f && !IsSuppressed(R.gs) && !IsPausedUI(R.gs);
+        if (raining && R.wetTimer <= 0.f) {
+            R.wetTimer = 2.0f;
+            uint8_t level = R.wo.look.rain >= 0.5f ? 3 : 2;
+            if (GameWetLocalCharacters(level) && (R.wetCalls++ % 30) == 0)
+                Log("wet: soaking local characters (level %u, call #%d)", level, R.wetCalls);
+        }
+    }
+
     if (R.gs.worldLoaded && R.gs.cameraValid && R.gs.roomCount > 0) {
         ++R.framesInWorld;
         if (R.framesInWorld == 600 && g_cfg.logFrameStructure) { R.logFramesLeft = 2; Log("---- frame structure (2 frames) ----"); }
@@ -915,6 +931,7 @@ static void FrameUpdate() {
             (int)R.gs.worldLoaded, (int)R.gs.cameraValid, R.gs.camPos.x, R.gs.camPos.y, R.gs.camPos.z, R.gs.sta0, R.gs.sta1,
             R.gs.roomCount, R.gs.roomCount ? R.gs.rooms[0].id : 0, R.openness, R.linSRV ? "yes" : "no",
             R.usePresentMode ? "present" : "scene", R.sceneFrames, g_weather.DescribeState(buf, sizeof(buf)));
+        Log("player: valid=%d pos=(%.1f %.1f %.1f) | wet system %s, calls %d", (int)R.gs.playerValid, R.gs.playerPos.x, R.gs.playerPos.y, R.gs.playerPos.z, GameWetAvailable() ? "found" : "missing", R.wetCalls);
         if (R.gpuMsN) Log("gpu: weather pass avg %.3f ms, max %.3f ms over %d frames", R.gpuMsSum / R.gpuMsN, R.gpuMsMax, R.gpuMsN);
         R.gpuMsSum = 0; R.gpuMsN = 0; R.gpuMsMax = 0;
     }

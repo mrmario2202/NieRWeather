@@ -10,6 +10,11 @@ static const uint32_t* g_sta = nullptr;       // status flags dword[0..]
 static const uint8_t* g_worldLoaded = nullptr;
 static const uint8_t* g_roomSlots = nullptr;  // 16 x 0x178
 static const uint8_t* g_cameraGame = nullptr; // CCameraGame object
+static uint8_t* g_wetMgr = nullptr;           // CWetObjManager: CRITICAL_SECTION lock @0, init flag @0x28, local handles @0x30
+using SetWetFn = char(__fastcall*)(void* mgr, uint8_t level, int slot);
+static SetWetFn g_setWet = nullptr;
+constexpr size_t kCamFollowEntityOff = 0xD8;  // CCameraGame::m_pEntity (Pl0000*)
+constexpr size_t kEntityPosOff = 0x50;        // Pl0000::m_vPosition
 
 constexpr size_t kRoomSlotStride = 0x178;
 constexpr int kRoomSlotCount = 16;
@@ -75,6 +80,10 @@ bool GameInit() {
     g_cameraGame = Resolve("CameraGame", "81 25 ? ? ? ? ? ? ? ? 48 8D 0D ? ? ? ? E8 ? ? ? ? 48 8B 03", 13, 4);
     g_worldLoaded = Resolve("WorldLoaded", "48 83 EC 28 E8 ? ? ? ? C7 05 ? ? ? ? 01 00 00 00", 11, 8);
 
+    // optional: character wetness (2B Hook patterns, verified unique in build 25901062)
+    g_wetMgr = (uint8_t*)Resolve("WetObjectManager", "48 8B D9 48 8D 0D ? ? ? ? E8 ? ? ? ? 48 8D 8B", 6, 4);
+    g_setWet = (SetWetFn)Resolve("WetObjectManager::SetWet", "E8 ? ? ? ? 41 BE ? ? ? ? FF C7", 1, 4);
+
     bool ok = g_sta && g_roomSlots && g_cameraGame && g_worldLoaded;
     Log(ok ? "game signatures OK" : "game signatures FAILED - weather disabled (unsupported game build?)");
     return ok;
@@ -130,6 +139,16 @@ bool GameReadState(GameState* s) {
     }
     if (s->roomCount == 0) s->onlyOpenWorldRooms = false;
 
+    // followed entity (player) position, sanity-checked against the camera
+    const uint8_t* ent = *(const uint8_t* const*)(g_cameraGame + kCamFollowEntityOff);
+    if (ent && Readable(ent + kEntityPosOff, 16)) {
+        const float* pp = (const float*)(ent + kEntityPosOff);
+        if (std::isfinite(pp[0]) && std::isfinite(pp[1]) && std::isfinite(pp[2])) {
+            s->playerPos = {pp[0], pp[1], pp[2]};
+            s->playerValid = true;
+        }
+    }
+
     const uint8_t* inst = *(const uint8_t* const*)(g_cameraGame + kCamInstanceOff);
     if (inst && Readable(inst, 0x100)) {
         memcpy(&s->view, inst + 0x00, 64);
@@ -147,8 +166,25 @@ bool GameReadState(GameState* s) {
             s->reversedZ = s->depthP32 > 0.f;
             s->nearZ = fabsf(s->depthP32);
             s->farZ = 10000.f;
+            if (s->playerValid) {
+                float dx = s->playerPos.x - s->camPos.x, dy = s->playerPos.y - s->camPos.y, dz = s->playerPos.z - s->camPos.z;
+                float d2 = dx * dx + dy * dy + dz * dz;
+                if (d2 > 40.f * 40.f) s->playerValid = false;   // not plausibly the followed character
+            }
             if (!std::isfinite(s->farZ) || s->farZ <= 0) s->farZ = 1e6f;
         }
+    }
+    return true;
+}
+
+bool GameWetAvailable() { return g_wetMgr && g_setWet; }
+
+bool GameWetLocalCharacters(uint8_t level) {
+    if (!GameWetAvailable()) return false;
+    if (*(const int*)(g_wetMgr + 0x28) == 0) return false;      // lock not initialised yet
+    for (int slot = 0; slot < 2; ++slot) {
+        if (*(const uint32_t*)(g_wetMgr + 0x30 + slot * 4) == 0) continue;   // empty slot (no partner)
+        g_setWet(g_wetMgr, level, slot);   // takes the manager's lock, validates the handle, restarts drying timer
     }
     return true;
 }

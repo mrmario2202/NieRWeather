@@ -1,4 +1,4 @@
-// NieRWeather - read-only access to NieR:Automata game state (signature-scanned, verified for build 25901062).
+﻿// NieRWeather - read-only access to NieR:Automata game state (signature-scanned, verified for build 25901062).
 #pragma once
 #include "common.h"
 
@@ -35,9 +35,18 @@ struct GameState {
     float nearZ = 0.1f, farZ = 1000.f;
     bool reversedZ = false;
     float depthP22 = 0, depthP32 = 0;   // view z = P32 / (d - P22)
+    // the entity the game camera follows (normally the player), position = feet
+    bool playerValid = false;
+    float3 playerPos{};
 };
 
 bool GameInit();                 // scan signatures; returns false if the game build is unsupported
 bool GameReadState(GameState* out);
+
+// Character wetness through the game's own WetObjectManager (the system used when wading in water).
+// level: 0..3 (the game uses 2-3 for water; 3 = soaked). Wets the local player slots (player + partner).
+// Returns false if the wet system wasn't found.
+bool GameWetLocalCharacters(uint8_t level);
+bool GameWetAvailable();
 
 }  // namespace nw
