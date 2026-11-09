@@ -36,6 +36,8 @@ static const char* kDefaultIni =
     "FadeSeconds=60\n"
     "; Share of City Ruins weather that is snow instead of rain (the rare NieR Replicant callback)\n"
     "SnowChance=0.10\n"
+    "; Share of City Ruins rain that turns into a thunderstorm with lightning\n"
+    "StormChance=0.30\n"
     "\n"
     "[Zones]\n"
     "CityRuins=1\n"
@@ -106,6 +108,7 @@ void LoadConfig() {
     c.maxDurationMin = GetF("Schedule", "MaxDurationMinutes", 15.f, c.minDurationMin, 600.f);
     c.fadeSeconds = GetF("Schedule", "FadeSeconds", 60.f, 1.f, 600.f);
     c.snowChance = GetF("Schedule", "SnowChance", 0.10f, 0.f, 1.f);
+    c.stormChance = GetF("Schedule", "StormChance", 0.30f, 0.f, 1.f);
 
     for (int z = 1; z < Zone_Count; ++z) c.zoneEnabled[z] = GetB("Zones", ZoneName(z), z != Zone_Factory);
 

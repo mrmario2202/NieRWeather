@@ -21,6 +21,9 @@ cbuffer Frame : register(b0)
     float4 gProj;            // P00, P11, P20, P21 of the game's projection (view pos from depth)
     float4 gWet;             // x surface wetness, y puddle level, z ripple strength, w openness
     float4 gPlayer;          // xyz followed character position (feet), w valid
+    float4 gBolt0;           // xyz lightning bolt base, w intensity
+    float4 gBolt1;           // x seed, y distance
+    float4 gSnow;            // x snow cover, y melting
 };
 
 Texture2D<float4> gScene : register(t0);
@@ -183,7 +186,7 @@ float4 PS_Atmosphere(FsOut i) : SV_Target
             fog = 1 - exp(-gFog.w * dist);
 
             // ---- wet surfaces, puddles, ripples
-            if (gWet.x > 0.002 && dist < 90)
+            if ((gWet.x > 0.002 && dist < 90) || (gSnow.x > 0.002 && dist < 160))
             {
                 float3 p = WorldPosAt(px);
                 float3 pxp = WorldPosAt(px + int2(1, 0)), pxn = WorldPosAt(px - int2(1, 0));
@@ -207,8 +210,26 @@ float4 PS_Atmosphere(FsOut i) : SV_Target
                 float thr = lerp(1.02, 0.56, gWet.y);
                 float nz = PuddleNoise(p.xz);
                 float pudBase = up * flat * distFade * step(0.01, gWet.y);
-                float pud = smoothstep(thr, thr + 0.09, nz) * pudBase;
+                float pud = smoothstep(thr, thr + 0.09, nz) * pudBase * step(gSnow.x, 0.02);
                 float rim = smoothstep(thr - 0.07, thr, nz) * pudBase * (1 - pud);   // damp ground around puddles
+
+                // ---- light snow cover: whitens up-facing surfaces, patchy at first, filling in as it builds up
+                if (gSnow.x > 0.002)
+                {
+                    float upS = saturate((n.y - 0.55) / 0.3);
+                    float onPlayer = (gPlayer.w > 0.5 && length(p.xz - gPlayer.xz) < 0.7 && p.y > gPlayer.y + 0.12) ? 0 : 1;
+                    float fadeS = saturate(1 - (dist - 110) / 50);
+                    float patch = ValueNoise(p.xz * 0.45) * 0.6 + ValueNoise(p.xz * 2.1 + 9.1) * 0.4;
+                    float thrS = lerp(1.15, -0.05, gSnow.x);           // cover 0 -> nothing, 1 -> almost everything
+                    float snowAmt = smoothstep(thrS, thrS + 0.18, patch) * upS * onPlayer * fadeS;
+                    // melting: thinner, greyer slush
+                    float3 snowCol = float3(0.90, 0.93, 0.98) * RefLuma() * (gSnow.y > 0.5 ? 0.6 : 0.78) * gGrade.y;
+                    // faint sparkle on fresh snow, stable in the world but view-dependent
+                    float glint = step(0.985, Hash21(floor(p.xz * 40.0) + floor(dot(normalize(toCam), float3(3, 7, 5)) * 4.0)));
+                    snowCol += glint * RefLuma() * 1.5 * (1 - gSnow.y);
+                    c = lerp(c, snowCol, snowAmt * (gSnow.y > 0.5 ? 0.75 : 0.95));
+                    wetSurf *= 1 - snowAmt;   // no wet sheen / puddles under snow
+                }
 
                 // wet albedo: darker, more saturated
                 c = lerp(c, c * 0.62, wetSurf * 0.8);
@@ -243,9 +264,9 @@ float4 PS_Atmosphere(FsOut i) : SV_Target
     }
     if (sky) fog = gGrade.z;
 
-    float3 fogCol = overcast * (1 + flash * (sky ? 2.0 : 0.5));
+    float3 fogCol = overcast * (1 + flash * (sky ? 0.7 : 0.35));
     c = lerp(c, fogCol, saturate(fog));
-    c += flash * ref * (sky ? 0.5 : 0.08);
+    c += flash * ref * (sky ? 0.15 : 0.05);
 
     float3 outc = lerp(scene, c, strength);
     return float4(outc, 1);
@@ -354,8 +375,68 @@ PartOut VS_Splash(uint vid, uint iid)
     return o;
 }
 
+// lightning bolt: a random-walk channel from the cloud base down towards the horizon, plus two branches.
+// instance 0..21 = main channel segments, 22..30 = branch A, 31..39 = branch B. Drawn as camera-facing ribbons.
+float3 BoltJitter(float seed, float j)
+{
+    float3 o = float3(0, 0, 0);
+    [loop] for (int k = 1; k <= 24; ++k)
+    {
+        if (k > j) continue;
+        float h1 = frac(sin(seed * 12.9898 + k * 78.233) * 43758.5453);
+        float h2 = frac(sin(seed * 39.3468 + k * 11.135) * 24634.6345);
+        o += float3(h1 * 2 - 1, 0, h2 * 2 - 1);
+    }
+    return o;
+}
+float3 BoltPoint(int chain, float j, float seed)
+{
+    float dist = gBolt1.y;
+    float top = gBolt0.y + 0.35 * dist + 120.0;      // cloud base, scaled with distance so it sits high in view
+    float bottom = gBolt0.y - 60.0;
+    float3 base = float3(gBolt0.x, top, gBolt0.z);
+    float L = top - bottom;
+    float step = L / 22.0;
+    float3 result = base + float3(0, -step * j, 0) + BoltJitter(seed, j) * step * 0.95;
+    if (chain != 0)
+    {
+        // branches leave the main channel at a random segment and head sideways and down
+        float startJ = chain == 1 ? 5 + floor(frac(seed * 3.7) * 5) : 11 + floor(frac(seed * 5.3) * 5);
+        float3 start = base + float3(0, -step * startJ, 0) + BoltJitter(seed, startJ) * step * 0.95;
+        float ang = frac(seed * (chain == 1 ? 7.1 : 9.7)) * 6.2831853;
+        float3 dir = normalize(float3(cos(ang) * 0.9, -1.0, sin(ang) * 0.9));
+        float bs = step * 0.75;
+        result = start + dir * bs * j + BoltJitter(seed + chain * 17.0, j) * bs * 0.9;
+    }
+    return result;
+}
+PartOut VS_Bolt(uint vid, uint iid)
+{
+    PartOut o = (PartOut)0;
+    int chain = iid < 22u ? 0 : (iid < 31u ? 1 : 2);
+    float j = chain == 0 ? (float)iid : (chain == 1 ? (float)(iid - 22u) : (float)(iid - 31u));
+    float seed = gBolt1.x;
+    float3 p0 = BoltPoint(chain, j, seed), p1 = BoltPoint(chain, j + 1, seed);
+    float dist = gBolt1.y;
+    float width = (chain == 0 ? 0.0028 : 0.0016) * dist;      // ~constant apparent thickness (a few pixels)
+    if (chain != 0) width *= 1.0 - j / 10.0;                  // branches taper
+    uint corner = vid % 6u;
+    float2 q = float2((corner == 1 || corner == 2 || corner == 4) ? 1 : -1,
+                      (corner == 2 || corner == 4 || corner == 5) ? 1 : 0);
+    float3 axis = p1 - p0;
+    float3 side = normalize(cross(axis, gCamPosTime.xyz - p0)) * width * 0.5;
+    float3 w = lerp(p0, p1, q.y) + side * q.x * 3.0;            // 3x wide quad: core + glow falloff in the PS
+    o.pos = Project(w);
+    o.viewZ = o.pos.w;
+    o.uv = q;
+    o.alpha = chain == 0 ? 1.0 : 0.65;
+    o.seed = chain;
+    return o;
+}
+
 PartOut VS_Particles(uint vid : SV_VertexID, uint iid : SV_InstanceID)
 {
+    if (gParticle.x > 4.5) return VS_Bolt(vid, iid);
     if (gParticle.x > 3.5) return VS_Splash(vid, iid);
     PartOut o;
     float type = gParticle.x;
@@ -442,7 +523,19 @@ float4 PS_Particles(PartOut i) : SV_Target
         a *= saturate((sceneZ - i.viewZ + (type > 3.5 ? 0.03 : 0.0)) / soft);   // soft depth test against the scene
     }
     float3 col;
-    if (type > 3.5)
+    if (type > 4.5)
+    {
+        // lightning: very bright core with a soft halo; intensity follows the strike flicker
+        float x = abs(i.uv.x) * 3.0;                 // core at |x| < 1
+        float core = saturate(1.2 - x);
+        float halo = exp(-x * x * 2.5) * 0.10;
+        float sv = RawDepthAt(i.pos.xy * gScreen.zw);
+        float vis = (gDepthParams.w < 0.5 || IsSky(sv)) ? 1 : saturate((ViewZ(sv) - i.viewZ) / 5.0);
+        a = i.alpha * gBolt0.w * saturate(core + halo) * vis;
+        col = float3(0.82, 0.86, 1.0) * RefLuma() * (2.2 + 7.0 * core);
+        return float4(col, saturate(a));
+    }
+    else if (type > 3.5)
     {
         // crown: a thin rim that rises and collapses, plus 3-5 droplets thrown out on random parabolas
         float age = i.age;

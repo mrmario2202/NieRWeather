@@ -1,4 +1,4 @@
-#include "zones.h"
+﻿#include "zones.h"
 #include <cstring>
 #include <vector>
 
@@ -59,6 +59,16 @@ static Look CityRuinsRain() {
     l.desat = 0.35f; l.tintR = 0.93f; l.tintG = 0.96f; l.tintB = 1.0f; l.exposure = 0.82f;
     l.wet = 0.7f; l.lightning = 0.0f;
     l.audio = wxa::Weather::LightRain; l.audioIntensity = 0.85f;
+    return l;
+}
+
+static Look CityRuinsStorm() {  // thunderstorm: heavier, darker, gusty, with lightning
+    Look l;
+    l.rain = 0.95f; l.windX = 4.5f; l.windZ = 1.8f; l.streak = 1.2f;
+    l.fogR = 0.46f; l.fogG = 0.49f; l.fogB = 0.55f; l.fogDensity = 0.0060f; l.fogSky = 0.9f;
+    l.desat = 0.45f; l.tintR = 0.90f; l.tintG = 0.94f; l.tintB = 1.0f; l.exposure = 0.70f;
+    l.lightning = 4.0f; l.wet = 0.85f;
+    l.audio = wxa::Weather::HeavyStorm; l.audioIntensity = 0.95f;
     return l;
 }
 
@@ -137,10 +147,14 @@ static Look FloodedCityStorm() {
     return l;
 }
 
+const char* EventKindName(EventKind k) {
+    switch (k) { case EventKind::Normal: return "normal"; case EventKind::Snow: return "snow"; case EventKind::Storm: return "storm"; default: return "none"; }
+}
+
 Look ZoneLook(int zone, EventKind kind) {
     if (kind == EventKind::None) return Clear();
     switch (zone) {
-        case Zone_CityRuins: return kind == EventKind::Snow ? CityRuinsSnow() : CityRuinsRain();
+        case Zone_CityRuins: return kind == EventKind::Snow ? CityRuinsSnow() : kind == EventKind::Storm ? CityRuinsStorm() : CityRuinsRain();
         case Zone_ResistanceCamp: return ResistanceCampOvercast();
         case Zone_Factory: return FactoryDust();
         case Zone_AmusementPark: return AmusementParkDrizzle();

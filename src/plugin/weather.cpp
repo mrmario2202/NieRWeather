@@ -42,6 +42,7 @@ float WeatherSystem::Rand01() {
 
 EventKind WeatherSystem::RollKind(int zone) {
     if (zone == Zone_CityRuins && Rand01() < g_cfg.snowChance) return EventKind::Snow;
+    if (zone == Zone_CityRuins && Rand01() < g_cfg.stormChance) return EventKind::Storm;
     return EventKind::Normal;
 }
 
@@ -49,14 +50,15 @@ void WeatherSystem::StartEvent(EventKind kind, float durationSec) {
     kind_ = kind;
     shownKind_ = kind;
     eventLeft_ = durationSec;
-    Log("weather: event START kind=%s duration=%.1f min zone=%s", kind == EventKind::Snow ? "snow" : "normal",
+    Log("weather: event START kind=%s duration=%.1f min zone=%s", EventKindName(kind),
         durationSec / 60.f, ZoneName(zone_));
 }
 
 void WeatherSystem::ForceNext() {
-    // cycle: normal -> snow (City Ruins look) -> clear
+    // cycle: rain -> thunderstorm -> snow -> clear (storm and snow are City Ruins looks)
     if (kind_ == EventKind::None) { fadeSec_ = 4.f; StartEvent(EventKind::Normal, 30 * 60.f); }
-    else if (kind_ == EventKind::Normal) { fadeSec_ = 4.f; StartEvent(EventKind::Snow, 30 * 60.f); }
+    else if (kind_ == EventKind::Normal) { fadeSec_ = 4.f; StartEvent(EventKind::Storm, 30 * 60.f); }
+    else if (kind_ == EventKind::Storm) { fadeSec_ = 4.f; StartEvent(EventKind::Snow, 30 * 60.f); }
     else ForceClear();
 }
 
@@ -165,19 +167,74 @@ WeatherOutput WeatherSystem::Update(const GameState& gs, float dt, float opennes
     out.active = level > 0.001f || out.groundWet > 0.01f;
     out.audioDuck = fmaxf(1.f - suppress_, paused ? 1.f : 0.f);
 
-    // lightning (only during storms, only while unpaused)
-    if (!paused && zoneLook.lightning > 0.01f && level > 0.3f) {
+    // lightning (only during storms, only while unpaused). A strike = a sky flash with re-strikes; most strikes
+    // also show a visible bolt somewhere in the distance, biased towards where the camera is looking.
+    bool forced = forceStrike_;
+    forceStrike_ = false;
+    if (!paused && ((zoneLook.lightning > 0.01f && level > 0.3f) || forced)) {
         nextFlash_ -= dt;
-        if (nextFlash_ <= 0.f) {
+        if (nextFlash_ <= 0.f || forced) {
             nextFlash_ = 60.f / zoneLook.lightning * (0.5f + Rand01());
-            flash_ = 0.6f + 0.4f * Rand01();
-            out.thunderDistance = 0.4f + 0.55f * Rand01();
-            out.thunderDelay = 0.5f + out.thunderDistance * 4.0f;
+            strikeT_ = 0.f;
+            strikeHold_ = forced ? 1.5f : 0.f;
+            lastStrikeForced_ = forced;   // debug strikes stay lit so they can be inspected
+            strikePeak_ = 0.6f + 0.4f * Rand01();
+            float dist = forced ? 600.f : 450.f + 1500.f * Rand01() * Rand01();   // mostly closer, sometimes far
+            boltVisible_ = forced || Rand01() < 0.7f;
+            float yaw = 6.2831853f * Rand01();
+            float4x4 inv;
+            if (gs.cameraValid && Invert(gs.view, &inv) && (forced || Rand01() < 0.75f)) {
+                // within ~50 degrees of the view direction (camera looks down -z in view space)
+                float fx = -inv.m[2][0], fz = -inv.m[2][2];
+                yaw = atan2f(fz, fx) + (forced ? 0.f : (Rand01() * 2.f - 1.f) * 0.87f);
+            }
+            boltX_ = gs.camPos.x + cosf(yaw) * dist;
+            boltZ_ = gs.camPos.z + sinf(yaw) * dist;
+            boltY_ = gs.camPos.y;
+            boltSeed_ = Rand01() * 1000.f;
+            boltDist_ = dist;
+            out.thunderDistance = clamp01((dist - 300.f) / 1700.f);
+            out.thunderDelay = fminf(dist / 343.f, 6.f);               // speed of sound
+            {
+                // debug: where does the bolt's middle land on screen?
+                float wx = boltX_, wy = boltY_ + 0.35f * dist * 0.5f, wz = boltZ_;
+                const float4x4& m = gs.viewProj;
+                float cx = wx * m.m[0][0] + wy * m.m[1][0] + wz * m.m[2][0] + m.m[3][0];
+                float cy = wx * m.m[0][1] + wy * m.m[1][1] + wz * m.m[2][1] + m.m[3][1];
+                float cw = wx * m.m[0][3] + wy * m.m[1][3] + wz * m.m[2][3] + m.m[3][3];
+                Log("lightning: strike at %.0f m%s  cam(%.0f %.0f %.0f) bolt(%.0f %.0f) ndc(%.2f %.2f) w=%.0f", dist,
+                    boltVisible_ ? " (bolt)" : "", gs.camPos.x, gs.camPos.y, gs.camPos.z, boltX_, boltZ_, cx / cw, cy / cw, cw);
+            }
         }
     }
-    flash_ *= expf(-dt * (flash_ > 0.3f ? 9.f : 4.f));
-    out.flash = flash_ * level * pauseVis_;
+    // flash curve: main stroke + two re-strikes, then decay
+    float strike = 0.f;
+    if (strikeT_ >= 0.f) {
+        float t = strikeT_;
+        strike = expf(-t * 14.f) + (t > 0.08f ? 0.7f * expf(-(t - 0.08f) * 16.f) : 0.f) +
+                 (t > 0.19f ? 0.45f * expf(-(t - 0.19f) * 18.f) : 0.f);
+        strike *= strikePeak_;
+        if (strikeHold_ > 0.f) { strike = 1.f; strikeHold_ -= dt; }
+        else if (!paused) strikeT_ += dt;
+        if (strikeT_ > 1.5f) strikeT_ = -1.f;
+    }
+    flash_ = strike;
+    float strikeVis = fmaxf(level, 0.6f * (strikeT_ >= 0.f ? 1.f : 0.f));
+    out.flash = flash_ * strikeVis * pauseVis_;
+    out.boltIntensity = boltVisible_ ? strike * strikeVis * pauseVis_ : 0.f;
+    if (out.boltIntensity > 0.001f) out.active = true;
+    out.boltX = boltX_; out.boltY = boltY_; out.boltZ = boltZ_; out.boltSeed = boltSeed_; out.boltDist = boltDist_; out.boltDebug = lastStrikeForced_;
 
+    // snow cover: builds up slowly while it snows, melts afterwards (leaving the ground wet)
+    if (!paused) {
+        float snowTarget = smooth01(eventLevel_) * (ZoneLook(lookZone, shownKind_).snow > 0.f ? 1.f : 0.f);
+        float quickS = fadeSec_ < 10.f ? 0.12f : 1.f;   // hotkey-forced events: fast, for testing
+        snowMelting_ = snowTarget < snowAccum_;
+        snowAccum_ = approach(snowAccum_, snowTarget, dt, (snowMelting_ ? 200.f : 150.f) * quickS);
+    }
+    out.snowCover = snowAccum_ * suppress_;
+    out.snowMelting = snowMelting_;
+    if (out.snowCover > 0.01f) out.active = true;
     // audio: discrete commands, the synth does the smooth morphing
     wxa::Weather wantType = (shownKind_ != EventKind::None && kind_ != EventKind::None && zoneOn)
                                 ? ZoneLook(zone_, shownKind_).audio : wxa::Weather::None;

@@ -11,6 +11,11 @@ struct WeatherOutput {
     float audioDuck = 0;    // 0..1
     float flash = 0;        // lightning flash brightness 0..1 this frame
     float groundWet = 0;    // 0..1 accumulated ground wetness / puddle level (builds up during rain, dries slowly)
+    float snowCover = 0;    // 0..1 light snow cover on up-facing surfaces
+    bool snowMelting = false;
+    float boltIntensity = 0; // visible lightning bolt brightness this frame (0 = none)
+    float boltX = 0, boltY = 0, boltZ = 0, boltSeed = 0, boltDist = 0;
+    bool boltDebug = false;
     int zone = 0;
     bool active = false;    // something visible
     // audio commands (apply when audioChanged)
@@ -31,6 +36,7 @@ public:
     void ForceNext();
     void ForceClear();
     void CyclePreviewZone();               // debug: show another zone's look here (F8)
+    void ForceStrike() { forceStrike_ = true; }   // debug: lightning strike in view now (F7)
     const char* DescribeState(char* buf, size_t n) const;
 
 private:
@@ -55,6 +61,13 @@ private:
     EventKind pendingForceKind_ = EventKind::Normal;
     int previewZone_ = -1;
     float wetAccum_ = 0;
+    float snowAccum_ = 0;
+    bool snowMelting_ = false;
+    float strikeT_ = -1.f, strikePeak_ = 0.f, strikeHold_ = 0.f;
+    bool boltVisible_ = false;
+    bool forceStrike_ = false;
+    bool lastStrikeForced_ = false;
+    float boltX_ = 0, boltY_ = 0, boltZ_ = 0, boltSeed_ = 0, boltDist_ = 0;
     wxa::Weather audioType_ = wxa::Weather::None;
     bool audioOn_ = false;
     int lastLoggedZone_ = -1;

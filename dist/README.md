@@ -5,7 +5,7 @@ Purely visual: no gameplay changes.
 
 | Zone | Weather | Sound |
 |---|---|---|
-| City Ruins | Rain showers; **rare snow** (NieR Replicant callback) | light rain / soft hush |
+| City Ruins | Rain showers, sometimes a **thunderstorm** with visible lightning bolts; **rare snow** (NieR Replicant callback) with light snow cover | light rain / storm + thunder / soft hush |
 | Resistance Camp | Overcast | low breeze |
 | Amusement Park | Night drizzle, haze | drizzle with metallic tinks |
 | Pascal's Village | Gentle rain | rain on wood, drips |
@@ -18,7 +18,7 @@ During rain the ground gets wet: darker, faintly reflective surfaces, and puddle
 
 Weather is rolled every ~20 minutes of outdoor play (25% chance), lasts 5-15 minutes and fades in/out over 60 s.
 It never starts during cutscenes, movies, hacking, flight-unit sections or menus, and fades out quickly if one begins.
-In City Ruins, 10% of weather events are snow instead of rain.
+In City Ruins, 10% of weather events are snow instead of rain, and 30% of the rain events are thunderstorms (SnowChance, StormChance). During snow, up-facing surfaces gradually whiten (patchy, then fuller) and melt into wet slush afterwards.
 
 ## Install
 
@@ -38,8 +38,9 @@ Hotkeys (`Hotkeys=1`):
 
 | Key | Action |
 |---|---|
-| F9 | Start weather now (press again: snow look, again: clear) |
+| F9 | Start weather now (again: City Ruins thunderstorm, again: snow, again: clear) |
 | F10 | Clear weather |
+| F7 | Lightning strike straight ahead (held lit 1.5 s, for testing) |
 | F8 | Preview another zone's look where you are standing (cycles all zones, then off) |
 | F11 | Debug views: depth, sky openness |
 

@@ -154,7 +154,7 @@ struct Renderer {
     double lastStatusLog = 0;
     float wetTimer = 0;
     int wetCalls = 0;
-    bool keyDown[4] = {};
+    bool keyDown[5] = {};
     int debugView = 0;
     bool presentSeen = false;
 } R;
@@ -485,6 +485,9 @@ struct alignas(16) FrameCB {
     float proj[4];
     float wet[4];
     float player[4];
+    float bolt0[4];   // xyz bolt base (camera height, far away), w intensity
+    float bolt1[4];   // x seed, y distance
+    float snow[4];    // x cover, y melting
 };
 
 static void UploadCB(const FrameCB& f) {
@@ -549,6 +552,10 @@ static void RenderWeather(ID3D11RenderTargetView* targetRTV, ID3D11Texture2D* ta
     f.wet[1] = clamp01(wo.groundWet * 1.4f * cover);   // City Ruins rain (wet 0.7) -> full puddles
     f.wet[2] = clamp01(L.rain * 1.5f);
     f.wet[3] = R.openness;
+    f.bolt0[0] = wo.boltX; f.bolt0[1] = wo.boltY; f.bolt0[2] = wo.boltZ; f.bolt0[3] = wo.boltIntensity;
+    f.bolt1[0] = wo.boltSeed; f.bolt1[1] = wo.boltDist; f.bolt1[2] = wo.boltDebug ? 1.f : 0.f;
+    f.snow[0] = clamp01(wo.snowCover * cover); f.snow[1] = wo.snowMelting ? 1.f : 0.f;
+    if (wo.snowMelting) f.wet[0] = fmaxf(f.wet[0], clamp01(wo.snowCover * 0.6f * cover));   // melting snow leaves the ground wet
     f.player[0] = gs.playerPos.x; f.player[1] = gs.playerPos.y; f.player[2] = gs.playerPos.z; f.player[3] = gs.playerValid ? 1.f : 0.f;
     f.camPosTime[0] = gs.camPos.x; f.camPosTime[1] = gs.camPos.y; f.camPosTime[2] = gs.camPos.z; f.camPosTime[3] = R.time;
     f.screen[0] = (float)R.sceneCopyDesc.Width; f.screen[1] = (float)R.sceneCopyDesc.Height;
@@ -632,6 +639,20 @@ static void RenderWeather(ID3D11RenderTargetView* targetRTV, ID3D11Texture2D* ta
             UploadCB(f);
             oDrawInstanced(R.ctx, 6, count, 0, 0);
         }
+    }
+
+    // 3b) lightning bolt (far away in the sky; closer geometry hides it via the depth test, the game's bloom makes it glow)
+    if (wo.boltIntensity > 0.01f) {
+        R.ctx->OMSetBlendState(R.blendAlpha, nullptr, 0xffffffff);
+        if (R.sceneDSV && targetTex == R.sceneTex) {
+            oOMSetRT(R.ctx, 1, &targetRTV, R.sceneDSV);
+            R.ctx->OMSetDepthStencilState(gs.reversedZ ? R.dsTestGE : R.dsTestLE, 0);
+        }
+        R.ctx->VSSetShader(R.vsPart, nullptr, 0);
+        R.ctx->PSSetShader(R.psPart, nullptr, 0);
+        f.particle[0] = 5.f; f.particle[1] = wo.boltIntensity;
+        UploadCB(f);
+        oDrawInstanced(R.ctx, 6, 40, 0, 0);
     }
 
     // 4) debug views
@@ -867,14 +888,15 @@ static void PollHotkeys() {
     DWORD pid = 0;
     GetWindowThreadProcessId(fg, &pid);
     if (pid != GetCurrentProcessId()) return;
-    const int keys[4] = {VK_F9, VK_F10, VK_F11, VK_F8};
-    for (int i = 0; i < 4; ++i) {
+    const int keys[5] = {VK_F9, VK_F10, VK_F11, VK_F8, VK_F7};
+    for (int i = 0; i < 5; ++i) {
         bool down = (GetAsyncKeyState(keys[i]) & 0x8000) != 0;
         if (down && !R.keyDown[i]) {
             if (i == 0) g_weather.ForceNext();
             if (i == 1) g_weather.ForceClear();
             if (i == 2) { R.debugView = (R.debugView + 1) % 3; Log("debug view %d", R.debugView); }
             if (i == 3) g_weather.CyclePreviewZone();
+            if (i == 4) g_weather.ForceStrike();
         }
         R.keyDown[i] = down;
     }

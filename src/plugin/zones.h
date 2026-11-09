@@ -1,4 +1,4 @@
-// NieRWeather - zones, per-zone weather looks.
+﻿// NieRWeather - zones, per-zone weather looks.
 #pragma once
 #include "common.h"
 #include "../third_party/weather_audio.h"
@@ -45,7 +45,8 @@ struct Look {
     float audioIntensity = 0;
 };
 
-enum class EventKind : int { None = 0, Normal = 1, Snow = 2 };
+enum class EventKind : int { None = 0, Normal = 1, Snow = 2, Storm = 3 };  // Snow/Storm: City Ruins only
+const char* EventKindName(EventKind k);
 
 // The look a zone gets for a given event kind (EventKind::None -> clear look).
 Look ZoneLook(int zone, EventKind kind);

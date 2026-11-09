@@ -23,6 +23,7 @@ struct Config {
     float maxDurationMin = 15.f;
     float fadeSeconds = 60.f;
     float snowChance = 0.10f;     // share of City Ruins weather events that are snow
+    float stormChance = 0.30f;    // share of (non-snow) City Ruins rain events that are thunderstorms
     bool firstCheckSooner = true; // first roll happens after ~1/3 of the interval
 
     // [Zones] per-zone enable (index = ZoneId)
