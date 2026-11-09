@@ -7,7 +7,7 @@ $zig = Join-Path $env:LOCALAPPDATA 'zig\zig-x86_64-windows-0.17.1\zig.exe'
 $out = Join-Path $root 'build'
 New-Item -ItemType Directory -Force $out | Out-Null
 
-$cpp = @('common','config','zones','game','weather','audio_out','render','main') | ForEach-Object { Join-Path $root "src\plugin\$_.cpp" }
+$cpp = @('common','config','zones','game','weather','audio_out','footsteps','render','main') | ForEach-Object { Join-Path $root "src\plugin\$_.cpp" }
 $cpp += Join-Path $root 'src\third_party\weather_audio.cpp'
 $c = Join-Path $root 'src\plugin\vtidx.c'
 

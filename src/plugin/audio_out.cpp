@@ -1,4 +1,5 @@
-#include "audio_out.h"
+﻿#include "audio_out.h"
+#include "footsteps.h"
 #include <xaudio2.h>
 #include <atomic>
 #include <thread>
@@ -18,6 +19,8 @@ static std::atomic<bool> g_run{false};
 static std::thread g_thread;
 static float g_buf[kBuffers][kFrames * 2];
 static float g_thunderAt = -1.f, g_thunderDist = 0.8f;
+static std::atomic<float> g_stepGain{0.8f};
+void AudioSetFootstepGain(float g) { g_stepGain.store(g); }
 
 struct VoiceCb : public IXAudio2VoiceCallback {
     void STDMETHODCALLTYPE OnBufferEnd(void*) override { SetEvent(g_bufferEvent); }
@@ -32,6 +35,7 @@ static VoiceCb g_cb;
 
 static void Submit(int i) {
     g_synth->render(g_buf[i], kFrames);
+    if (FootstepSynth* fs = Footsteps()) fs->Mix(g_buf[i], kFrames, g_stepGain.load(std::memory_order_relaxed));
     XAUDIO2_BUFFER b = {};
     b.AudioBytes = kFrames * 2 * sizeof(float);
     b.pAudioData = (const BYTE*)g_buf[i];
@@ -75,6 +79,7 @@ bool AudioInit() {
     hr = g_xa->CreateSourceVoice(&g_src, &wf, 0, 2.0f, &g_cb);
     if (FAILED(hr)) { Log("audio: source voice failed 0x%08lx", hr); return false; }
     g_synth = new wxa::WeatherSynth((float)kRate);
+    FootstepsInit((float)kRate);
     g_bufferEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     g_run = true;
     g_thread = std::thread(AudioThread);

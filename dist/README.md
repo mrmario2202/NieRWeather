@@ -60,6 +60,7 @@ Hotkeys (`Hotkeys=1`):
 - **Wet ground:** world position and surface normal are reconstructed per pixel from the linear depth; up-facing smooth surfaces get wetness, world-anchored noise puddles (level follows accumulated rain), procedural ripple rings and screen-space reflections refined by bisection, falling back to the overcast sky colour.
 - **Splashes:** each splash instance picks a random visible pixel, reconstructs the ground point and normal from the linear depth, and plays a ~0.25 s crown (flaring rim + 3-5 droplets on parabolas) there if the surface is flat and up-facing.
 - **Character wetness:** calls the game's WetObjectManager::SetWet(manager, level, slot) (the function the water system uses; it takes the manager's lock and validates the entity handle) every 2 s for the two local character slots while outdoors in rain; the game's own drying timer handles the rest.
+- **Wet footsteps:** steps are detected from the followed character's movement (stride from ground speed, airborne/landing from vertical speed). On wet ground, puddles (same puddle pattern as the shader, computed on the CPU) or snow cover, a procedural slap+droplets, splash+bubbles or crunch is mixed into the weather audio (WetFootsteps, FootstepVolume). Dry ground keeps only the game's own footsteps.
 - **Audio:** procedural synthesis (no samples) through XAudio2; ducks in menus/cutscenes, muffles under cover.
 
 ## Build

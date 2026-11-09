@@ -1,5 +1,6 @@
 ﻿#include "render.h"
 #include "audio_out.h"
+#include "footsteps.h"
 #include "config.h"
 #include "game.h"
 #include "shaders.h"
@@ -153,6 +154,15 @@ struct Renderer {
     float time = 0;
     double lastStatusLog = 0;
     float wetTimer = 0;
+    // footsteps
+    bool stepHave = false;
+    float3 stepPrev{};
+    float stepDist = 0, stepAir = 0, stepVy = 0, stepSpeed = 0;
+    int stepCount = 0;
+    int stepKinds[3] = {};
+    int stepLandings = 0;
+    bool stepLeft = false;
+    double stepLastLog = 0;
     int wetCalls = 0;
     bool keyDown[5] = {};
     int debugView = 0;
@@ -881,6 +891,87 @@ static bool HookContext(ID3D11DeviceContext* ctx) {
     return ok;
 }
 
+// CPU copy of the shader's puddle pattern, so puddle footsteps match the puddles on screen
+static float FHash21(float x, float y) {
+    x = x * 123.34f; y = y * 456.21f;
+    x -= floorf(x); y -= floorf(y);
+    float d = x * (x + 45.32f) + y * (y + 45.32f);
+    x += d; y += d;
+    float r = x * y;
+    return r - floorf(r);
+}
+static float FValueNoise(float x, float y) {
+    float ix = floorf(x), iy = floorf(y), fx = x - ix, fy = y - iy;
+    float ux = fx * fx * (3 - 2 * fx), uy = fy * fy * (3 - 2 * fy);
+    float a = FHash21(ix, iy), b = FHash21(ix + 1, iy), c = FHash21(ix, iy + 1), d = FHash21(ix + 1, iy + 1);
+    return lerpf(lerpf(a, b, ux), lerpf(c, d, ux), uy);
+}
+static float FPuddleNoise(float x, float z) {
+    return FValueNoise(x * 0.11f, z * 0.11f) * 0.62f + FValueNoise(x * 0.31f + 17.1f, z * 0.31f + 17.1f) * 0.26f +
+           FValueNoise(x * 1.3f + 3.7f, z * 1.3f + 3.7f) * 0.12f;
+}
+
+// Footstep detection from the followed character's movement: stride-based steps while grounded, a heavier
+// splash when landing after being airborne. Sound depends on the ground: snow, puddle or damp.
+static void UpdateFootsteps(float dt) {
+    FootstepSynth* fs = Footsteps();
+    if (!fs || !g_cfg.wetFootsteps) return;
+    AudioSetFootstepGain(g_cfg.volume * g_cfg.footstepVolume);
+    const GameState& gs = R.gs;
+    if (!gs.playerValid || IsSuppressed(gs) || IsPausedUI(gs) || dt <= 0.f) { R.stepHave = false; return; }
+    float3 p = gs.playerPos;
+    if (!R.stepHave) { R.stepPrev = p; R.stepHave = true; R.stepDist = 0.5f; R.stepAir = 0; R.stepVy = 0; return; }
+    float dx = p.x - R.stepPrev.x, dy = p.y - R.stepPrev.y, dz = p.z - R.stepPrev.z;
+    R.stepPrev = p;
+    if (dx * dx + dy * dy + dz * dz > 9.f) { R.stepDist = 0.5f; return; }   // teleport / respawn
+    float hs = sqrtf(dx * dx + dz * dz) / dt;
+    R.stepSpeed = approach(R.stepSpeed, hs, dt, 0.06f);
+    R.stepVy = approach(R.stepVy, dy / dt, dt, 0.08f);
+    bool grounded = fabsf(R.stepVy) < 1.8f;
+
+    // what is underfoot
+    const WeatherOutput& wo = R.wo;
+    float cover = 0.25f + 0.75f * R.openness;
+    float wetSurf = fmaxf(wo.look.wet * clamp01(g_cfg.atmosphereStrength), wo.groundWet * 0.7f) * cover;
+    float snow = wo.snowCover * cover;
+    float puddleLvl = clamp01(wo.groundWet * 1.4f * cover);
+    StepKind kind;
+    float wetGain;
+    if (snow > 0.3f && !wo.snowMelting) { kind = StepKind::Snow; wetGain = 0.6f + 0.4f * clamp01(snow); }
+    else {
+        float thr = lerpf(1.02f, 0.56f, puddleLvl);
+        bool puddle = puddleLvl > 0.01f && FPuddleNoise(p.x, p.z) > thr + 0.02f;
+        if (puddle) { kind = StepKind::Puddle; wetGain = 1.f; }
+        else if (wetSurf > 0.12f || (wo.snowMelting && snow > 0.1f)) { kind = StepKind::Damp; wetGain = 0.45f + 0.55f * clamp01(wetSurf * 1.5f); }
+        else { R.stepDist = 0.5f; R.stepAir = grounded ? 0.f : R.stepAir + dt; return; }   // dry ground: game's own footsteps only
+    }
+
+    float spd = R.stepSpeed;
+    if (!grounded) { R.stepAir += dt; return; }
+    if (R.stepAir > 0.45f) {   // landing
+        fs->Trigger(kind, 1.35f * wetGain, 0.f, true);
+        ++R.stepCount; ++R.stepKinds[(int)kind]; ++R.stepLandings;
+        R.stepDist = 0.f;
+    }
+    R.stepAir = 0.f;
+    if (spd < 0.5f || spd > 18.f) { R.stepDist = 0.45f; return; }   // standing still / dashing (no footfalls)
+    float stride = fminf(fmaxf(0.75f + 0.13f * spd, 0.8f), 2.4f);
+    R.stepDist += spd * dt;
+    if (R.stepDist >= stride) {
+        R.stepDist -= stride;
+        R.stepLeft = !R.stepLeft;
+        float gain = fminf(fmaxf(0.6f + 0.06f * spd, 0.6f), 1.3f) * wetGain;
+        fs->Trigger(kind, gain, R.stepLeft ? -0.12f : 0.12f, spd > 7.f);
+        ++R.stepCount; ++R.stepKinds[(int)kind];
+        double now = NowSeconds();
+        if (now - R.stepLastLog > 10.0) {
+            R.stepLastLog = now;
+            Log("steps: %s speed %.1f m/s stride %.2f gain %.2f (total %d: damp %d puddle %d snow %d, landings %d)", kind == StepKind::Snow ? "snow" : kind == StepKind::Puddle ? "puddle" : "damp",
+                spd, stride, gain, R.stepCount, R.stepKinds[0], R.stepKinds[1], R.stepKinds[2], R.stepLandings);
+        }
+    }
+}
+
 // ================================================================== per-frame update (Present)
 static void PollHotkeys() {
     if (!g_cfg.hotkeys) return;
@@ -925,6 +1016,7 @@ static void FrameUpdate() {
         if (R.wo.thunderDelay >= 0.f) AudioScheduleThunder(R.wo.thunderDelay, R.wo.thunderDistance);
     }
     AudioTick(dt);
+    UpdateFootsteps(dt);
 
     // characters get soaked through the game's own wetness system while standing in the rain
     if (g_cfg.characterWetness && GameWetAvailable()) {

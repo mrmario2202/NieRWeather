@@ -18,6 +18,9 @@ static const char* kDefaultIni =
     "Enabled=1\n"
     "; Weather sound volume (0.0 - 2.0)\n"
     "Volume=0.8\n"
+    "; Splashy / crunchy footsteps on wet ground, puddles and snow (volume relative to Volume)\n"
+    "WetFootsteps=1\n"
+    "FootstepVolume=1.0\n"
     "; Where weather is drawn: Auto (before the HUD if possible), BeforeUI, Present (on top of everything)\n"
     "DrawMode=Auto\n"
     "; F9 = start the next weather type now, F10 = clear weather, F11 = cycle debug views\n"
@@ -96,6 +99,8 @@ void LoadConfig() {
     Config c;
     c.enabled = GetB("General", "Enabled", true);
     c.volume = GetF("General", "Volume", 0.8f, 0.f, 2.f);
+    c.wetFootsteps = GetB("General", "WetFootsteps", true);
+    c.footstepVolume = GetF("General", "FootstepVolume", 1.0f, 0.f, 2.f);
     std::string dm = GetStr("General", "DrawMode", "Auto");
     c.drawMode = _stricmp(dm.c_str(), "BeforeUI") == 0 ? DrawMode::BeforeUI
                : _stricmp(dm.c_str(), "Present") == 0 ? DrawMode::Present : DrawMode::Auto;

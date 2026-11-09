@@ -1,4 +1,4 @@
-// NieRWeather - XAudio2 output for the procedural weather synth.
+﻿// NieRWeather - XAudio2 output for the procedural weather synth.
 #pragma once
 #include "common.h"
 #include "../third_party/weather_audio.h"
@@ -10,5 +10,6 @@ void AudioShutdown();
 wxa::WeatherSynth* Synth(); // null if audio failed to start
 void AudioScheduleThunder(float delaySec, float distance01);
 void AudioTick(float dt);   // call once per frame (handles delayed thunder)
+void AudioSetFootstepGain(float g);   // user volume * footstep volume
 
 }  // namespace nw
