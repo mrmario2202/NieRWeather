@@ -153,9 +153,16 @@ WeatherOutput WeatherSystem::Update(const GameState& gs, float dt, float opennes
     Look zoneLook = LerpLook(zoneFrom_, ZoneLook(lookZone, shownKind_), smooth01(zoneBlend_));
     float level = smooth01(eventLevel_) * suppress_;
     out.look = LerpLook(Look{}, zoneLook, level);
+    // ground wetness accumulates while it rains and dries slowly afterwards (frozen while paused)
+    if (!paused) {
+        float wetTarget = smooth01(eventLevel_) * ZoneLook(lookZone, shownKind_).wet;
+        float quick = fadeSec_ < 10.f ? 0.15f : 1.f;   // hotkey-forced events build/dry fast for testing
+        wetAccum_ = approach(wetAccum_, wetTarget, dt, (wetTarget > wetAccum_ ? 50.f : 150.f) * quick);
+    }
+    out.groundWet = wetAccum_ * suppress_;
     out.particleVis = pauseVis_;
     out.zone = zone;
-    out.active = level > 0.001f;
+    out.active = level > 0.001f || out.groundWet > 0.01f;
     out.audioDuck = fmaxf(1.f - suppress_, paused ? 1.f : 0.f);
 
     // lightning (only during storms, only while unpaused)

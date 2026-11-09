@@ -1,4 +1,4 @@
-# NieRWeather
+﻿# NieRWeather
 
 Occasional, zone-specific weather for NieR:Automata (Steam, 2026 build 25901062), with procedural ambient sound.
 Purely visual: no gameplay changes.
@@ -12,6 +12,8 @@ Purely visual: no gameplay changes.
 | Desert | Sandstorm | gusting wind, grit |
 | Forest Kingdom | Mist + light drizzle | drizzle on leaves |
 | Flooded City | Sea storm with lightning | storm, surf, thunder |
+
+During rain the ground gets wet: darker, faintly reflective surfaces, and puddles on flat smooth ground that grow over about a minute of rain, reflect the scene (screen-space reflections) with raindrop ripples, and dry over a few minutes after the rain ends. Measured cost of the whole weather pass: ~0.7 ms per frame at 2048x1280.
 | Factory (off by default), Bunker, Tower, Copied City, underground areas | none | none |
 
 Weather is rolled every ~20 minutes of outdoor play (25% chance), lasts 5-15 minutes and fades in/out over 60 s.
@@ -54,6 +56,7 @@ Hotkeys (`Hotkeys=1`):
   chain starts, so bloom, tonemapping and the HUD are applied on top. Particles use the game's depth buffer for
   hardware occlusion and its linear-depth target (view distance / 10000) for fog, soft particles and a sky-openness
   estimate that stops rain under roofs and indoors. Fog and particle brightness are calibrated to the game's own sky.
+- **Wet ground:** world position and surface normal are reconstructed per pixel from the linear depth; up-facing smooth surfaces get wetness, world-anchored noise puddles (level follows accumulated rain), procedural ripple rings and screen-space reflections refined by bisection, falling back to the overcast sky colour.
 - **Audio:** procedural synthesis (no samples) through XAudio2; ducks in menus/cutscenes, muffles under cover.
 
 ## Build

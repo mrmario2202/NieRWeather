@@ -7,7 +7,7 @@ static const char kShaderSource[] = R"HLSL(
 cbuffer Frame : register(b0)
 {
     row_major float4x4 gViewProj;
-    row_major float4x4 gInvViewProj;
+    row_major float4x4 gInvView;      // view -> world
     float4 gCamPosTime;      // xyz camera world pos, w time (s)
     float4 gScreen;          // target w, h, 1/w, 1/h
     float4 gDepthSize;       // depth w, h, 1/w, 1/h
@@ -18,6 +18,8 @@ cbuffer Frame : register(b0)
     float4 gMisc;            // strength (event level * user), openness, debug view, far depth value (0 or 1)
     float4 gParticle;        // type (1 rain 2 snow 3 sand), amount, box size, streak
     float4 gWind;            // x, z wind (m/s), y fall speed, w particle count
+    float4 gProj;            // P00, P11, P20, P21 of the game's projection (view pos from depth)
+    float4 gWet;             // x surface wetness, y puddle level, z ripple strength, w openness
 };
 
 Texture2D<float4> gScene : register(t0);
@@ -56,12 +58,112 @@ FsOut VS_Fullscreen(uint id : SV_VertexID)
 
 float Luma(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
 
+// ------------------------------------------------------------------ wet ground
+float Hash21(float2 p)
+{
+    p = frac(p * float2(123.34, 456.21));
+    p += dot(p, p + 45.32);
+    return frac(p.x * p.y);
+}
+float ValueNoise(float2 p)
+{
+    float2 i = floor(p), f = frac(p);
+    float2 u = f * f * (3 - 2 * f);
+    float a = Hash21(i), b = Hash21(i + float2(1, 0)), c = Hash21(i + float2(0, 1)), d = Hash21(i + float2(1, 1));
+    return lerp(lerp(a, b, u.x), lerp(c, d, u.x), u.y);
+}
+float PuddleNoise(float2 xz)
+{
+    // large soft blobs with ragged edges, anchored to the world
+    float n = ValueNoise(xz * 0.11) * 0.62 + ValueNoise(xz * 0.31 + 17.1) * 0.26 + ValueNoise(xz * 1.3 + 3.7) * 0.12;
+    return n;
+}
+
+// screen pixel -> world position, using the game's linear depth and projection (right-handed, view looks down -z)
+float3 WorldPosAt(int2 spx)
+{
+    float2 uv = (spx + 0.5) * gScreen.zw;
+    float d = ViewZ(RawDepthAt(uv));
+    float2 ndc = float2(uv.x * 2 - 1, 1 - uv.y * 2);
+    float3 vp = float3(d * (ndc.x + gProj.z) / gProj.x, d * (ndc.y + gProj.w) / gProj.y, -d);
+    return mul(float4(vp, 1), gInvView).xyz;
+}
+
+// expanding rain rings on puddles: returns the surface slope (d height / d x, d height / d z)
+float2 RippleSlope(float2 xz, float t)
+{
+    const float cellSize = 0.55;
+    float2 slope = 0;
+    float2 cell = floor(xz / cellSize);
+    [unroll] for (int j = -1; j <= 1; ++j)
+    [unroll] for (int k = -1; k <= 1; ++k)
+    {
+        float2 cid = cell + float2(k, j);
+        float h = Hash21(cid);
+        float2 centre = (cid + float2(Hash21(cid + 17.3), Hash21(cid + 41.7))) * cellSize;
+        float phase = frac(t * (0.9 + 0.5 * h) + h * 7.0);
+        float r = phase * 0.42;
+        float2 dv = xz - centre;
+        float dist = length(dv);
+        float x = dist - r;
+        float env = exp(-x * x * 900.0) * (1 - phase) * (1 - phase);
+        slope += (dv / max(dist, 1e-3)) * cos(x * 70.0) * env;
+    }
+    return slope;
+}
+
+// short screen-space reflection march against the linear depth, refined by bisection; returns hit colour, w = confidence
+float SsrDiff(float3 p, out float2 uv, out bool sky)
+{
+    float4 cp = mul(float4(p, 1), gViewProj);
+    uv = float2(cp.x / cp.w * 0.5 + 0.5, 0.5 - cp.y / cp.w * 0.5);
+    float sv = RawDepthAt(uv);
+    sky = IsSky(sv);
+    return cp.w - ViewZ(sv);   // > 0: ray point is behind the visible surface
+}
+float4 TraceReflection(float3 wp, float3 dir)
+{
+    float stepLen = 0.12;
+    float3 prev = wp + dir * 0.08;
+    float3 p = prev;
+    [loop] for (int s = 0; s < 32; ++s)
+    {
+        prev = p;
+        p += dir * stepLen;
+        float4 cp = mul(float4(p, 1), gViewProj);
+        if (cp.w <= 0.05) break;
+        float2 uv = float2(cp.x / cp.w * 0.5 + 0.5, 0.5 - cp.y / cp.w * 0.5);
+        if (any(uv < 0) || any(uv > 1)) break;
+        float sv = RawDepthAt(uv);
+        float diff = cp.w - ViewZ(sv);
+        if (diff > 0 && diff < stepLen * 2.5 + 0.25 && !IsSky(sv))
+        {
+            // bisection between the last point in front of the surface and this one
+            float3 lo = prev, hi = p;
+            bool sk;
+            [unroll] for (int b = 0; b < 5; ++b)
+            {
+                float3 mid = (lo + hi) * 0.5;
+                if (SsrDiff(mid, uv, sk) > 0) hi = mid; else lo = mid;
+            }
+            SsrDiff(hi, uv, sk);
+            float2 e = saturate(min(uv, 1 - uv) * 8);   // fade towards the screen edges
+            float conf = e.x * e.y * (1 - s / 32.0);
+            return float4(gScene.Load(int3(int2(saturate(uv) * gScreen.xy), 0)).rgb, conf);
+        }
+        stepLen *= 1.16;
+    }
+    return 0;
+}
 float4 PS_Atmosphere(FsOut i) : SV_Target
 {
     int2 px = int2(i.pos.xy);
     float3 scene = gScene.Load(int3(px, 0)).rgb;
     float strength = gMisc.x;
     float flash = gTint.w;
+    float ref = RefLuma();
+    // overcast: fog/cloud luminance ~half of the clear sky the game rendered
+    float3 overcast = gFog.rgb * (ref / 0.62) * 0.5 * gGrade.y;
 
     float3 c = scene;
     // grade
@@ -78,23 +180,75 @@ float4 PS_Atmosphere(FsOut i) : SV_Target
         {
             float dist = ViewZ(d);
             fog = 1 - exp(-gFog.w * dist);
-            // wet look: darker, slightly contrastier ground
-            float wet = gGrade.w;
-            c = lerp(c, c * c * 1.35, wet * 0.25) * (1 - 0.12 * wet);
+
+            // ---- wet surfaces, puddles, ripples
+            if (gWet.x > 0.002 && dist < 90)
+            {
+                float3 p = WorldPosAt(px);
+                float3 pxp = WorldPosAt(px + int2(1, 0)), pxn = WorldPosAt(px - int2(1, 0));
+                float3 pyp = WorldPosAt(px + int2(0, 1)), pyn = WorldPosAt(px - int2(0, 1));
+                // use the neighbour on the same surface (smaller step) to avoid smearing across edges
+                float3 dx = length(pxp - p) < length(p - pxn) ? pxp - p : p - pxn;
+                float3 dy = length(pyp - p) < length(p - pyn) ? pyp - p : p - pyn;
+                float3 n = normalize(cross(dy, dx));
+                float3 toCam = gCamPosTime.xyz - p;
+                if (dot(n, toCam) < 0) n = -n;
+                // flatness: normals from opposite neighbour pairs agree on smooth ground, disagree on grass/rubble
+                float3 n2 = normalize(cross(pyn - p, pxn - p));
+                float3 n3 = normalize(cross(pyp - p, pxp - p));
+                float flat = saturate((abs(dot(n2, n3)) - 0.94) / 0.05);
+
+                float up = saturate((n.y - 0.80) / 0.15);
+                float distFade = saturate(1 - (dist - 45) / 45);
+                float wetSurf = gWet.x * lerp(0.3, 1.0, up) * distFade;
+
+                // puddles: grow from the noise peaks as puddle level rises
+                float thr = lerp(1.02, 0.56, gWet.y);
+                float nz = PuddleNoise(p.xz);
+                float pudBase = up * flat * distFade * step(0.01, gWet.y);
+                float pud = smoothstep(thr, thr + 0.09, nz) * pudBase;
+                float rim = smoothstep(thr - 0.07, thr, nz) * pudBase * (1 - pud);   // damp ground around puddles
+
+                // wet albedo: darker, more saturated
+                c = lerp(c, c * 0.62, wetSurf * 0.8);
+                c = lerp(c, c * 0.55, pud);
+                c = lerp(c, c * 0.8, rim);
+
+                // wet sheen: soft, rough reflection of the overcast sky only (no mirror)
+                {
+                    float3 V0 = normalize(toCam);
+                    float f0 = 0.02 + 0.98 * pow(1 - saturate(dot(n, V0)), 5);
+                    c = lerp(c, overcast, saturate(f0 * wetSurf * up * 0.22));
+                }
+                float reflAmt = pud;
+                if (reflAmt > 0.01)
+                {
+                    float3 N = float3(0, 1, 0);
+                    if (pud > 0.01 && gWet.z > 0.001)
+                    {
+                        float2 sl = RippleSlope(p.xz, gCamPosTime.w) * gWet.z * 0.35;
+                        N = normalize(float3(-sl.x, 1, -sl.y));
+                    }
+                    float3 V = normalize(toCam);
+                    float ndv = saturate(dot(N, V));
+                    float fres = 0.02 + 0.98 * pow(1 - ndv, 5);
+                    float3 R = reflect(-V, N);
+                    float4 hit = TraceReflection(p, R);
+                    float3 refl = lerp(overcast * (1 + flash * 2.0), hit.rgb, hit.w);
+                    c = lerp(c, refl, saturate(fres * reflAmt * 0.9));
+                }
+            }
         }
     }
     if (sky) fog = gGrade.z;
 
-    float ref = RefLuma();
-    // overcast: fog/cloud luminance ~half of the clear sky the game rendered
-    float3 fogCol = gFog.rgb * (ref / 0.62) * 0.5 * gGrade.y * (1 + flash * (sky ? 2.0 : 0.5));
+    float3 fogCol = overcast * (1 + flash * (sky ? 2.0 : 0.5));
     c = lerp(c, fogCol, saturate(fog));
     c += flash * ref * (sky ? 0.5 : 0.08);
 
     float3 outc = lerp(scene, c, strength);
     return float4(outc, 1);
 }
-
 // sky openness: fraction of samples in the upper part of the screen that see open sky
 float4 PS_Openness(FsOut i) : SV_Target
 {

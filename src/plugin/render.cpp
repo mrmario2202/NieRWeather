@@ -90,6 +90,13 @@ struct Renderer {
     ID3D11ShaderResourceView* linSRV = nullptr;
     ID3D11Texture2D* linCopy = nullptr;             // when the game's has no SRV flag
     ID3D11Texture2D* probeStaging = nullptr;
+    // GPU timing of the weather pass (logged)
+    ID3D11Query* qDisjoint[4] = {};
+    ID3D11Query* qBegin[4] = {};
+    ID3D11Query* qEnd[4] = {};
+    int qFrame = 0;
+    bool qIssued[4] = {};
+    double gpuMsSum = 0; int gpuMsN = 0; float gpuMsMax = 0;
     double lastProbe = 0;
 
     // depth
@@ -262,6 +269,13 @@ static bool CreatePipeline() {
     td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
     for (auto& s : R.openStaging)
         if (FAILED(R.dev->CreateTexture2D(&td, nullptr, &s))) return false;
+    D3D11_QUERY_DESC qd = {D3D11_QUERY_TIMESTAMP_DISJOINT, 0};
+    D3D11_QUERY_DESC qt = {D3D11_QUERY_TIMESTAMP, 0};
+    for (int i = 0; i < 4; ++i) {
+        R.dev->CreateQuery(&qd, &R.qDisjoint[i]);
+        R.dev->CreateQuery(&qt, &R.qBegin[i]);
+        R.dev->CreateQuery(&qt, &R.qEnd[i]);
+    }
     Log("render: pipeline created");
     return true;
 }
@@ -455,7 +469,7 @@ struct StateBackup {
 // ================================================================== drawing
 struct alignas(16) FrameCB {
     float viewProj[16];
-    float invViewProj[16];
+    float invView[16];
     float camPosTime[4];
     float screen[4];
     float depthSize[4];
@@ -466,6 +480,8 @@ struct alignas(16) FrameCB {
     float misc[4];
     float particle[4];
     float wind[4];
+    float proj[4];
+    float wet[4];
 };
 
 static void UploadCB(const FrameCB& f) {
@@ -503,6 +519,9 @@ static void RenderWeather(ID3D11RenderTargetView* targetRTV, ID3D11Texture2D* ta
     t_inOurCode = true;
     StateBackup sb;
     sb.Save(R.ctx);
+    int qi = R.qFrame % 4;
+    bool timing = R.qDisjoint[qi] && !R.qIssued[qi];
+    if (timing) { R.ctx->Begin(R.qDisjoint[qi]); R.ctx->End(R.qBegin[qi]); }
 
     // depth for shaders: the game's linear depth target (view distance / 10000)
     bool depthOk = R.linSRV != nullptr;
@@ -519,7 +538,14 @@ static void RenderWeather(ID3D11RenderTargetView* targetRTV, ID3D11Texture2D* ta
     FrameCB f = {};
     memcpy(f.viewProj, &gs.viewProj, 64);
     float4x4 inv;
-    if (Invert(gs.viewProj, &inv)) memcpy(f.invViewProj, &inv, 64);
+    if (Invert(gs.view, &inv)) memcpy(f.invView, &inv, 64);
+    f.proj[0] = gs.proj.m[0][0]; f.proj[1] = gs.proj.m[1][1]; f.proj[2] = gs.proj.m[2][0]; f.proj[3] = gs.proj.m[2][1];
+    // wet ground: surface wetness follows the rain look; puddles follow the slower accumulated wetness
+    float cover = 0.25f + 0.75f * R.openness;
+    f.wet[0] = clamp01(fmaxf(L.wet * strength, wo.groundWet * 0.7f) * cover);
+    f.wet[1] = clamp01(wo.groundWet * 1.4f * cover);   // City Ruins rain (wet 0.7) -> full puddles
+    f.wet[2] = clamp01(L.rain * 1.5f);
+    f.wet[3] = R.openness;
     f.camPosTime[0] = gs.camPos.x; f.camPosTime[1] = gs.camPos.y; f.camPosTime[2] = gs.camPos.z; f.camPosTime[3] = R.time;
     f.screen[0] = (float)R.sceneCopyDesc.Width; f.screen[1] = (float)R.sceneCopyDesc.Height;
     f.screen[2] = 1.f / f.screen[0]; f.screen[3] = 1.f / f.screen[1];
@@ -611,8 +637,27 @@ static void RenderWeather(ID3D11RenderTargetView* targetRTV, ID3D11Texture2D* ta
         oDraw(R.ctx, 3, 0);
     }
 
+    if (timing) { R.ctx->End(R.qEnd[qi]); R.ctx->End(R.qDisjoint[qi]); R.qIssued[qi] = true; }
     sb.Restore(R.ctx);
     t_inOurCode = false;
+}
+
+// read GPU timings issued a few frames ago (non-blocking)
+static void CollectGpuTiming() {
+    if (!R.ctx) return;
+    for (int i = 0; i < 4; ++i) {
+        if (!R.qIssued[i]) continue;
+        D3D11_QUERY_DATA_TIMESTAMP_DISJOINT dj;
+        UINT64 t0, t1;
+        if (R.ctx->GetData(R.qDisjoint[i], &dj, sizeof(dj), D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK) continue;
+        if (R.ctx->GetData(R.qBegin[i], &t0, sizeof(t0), D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK) continue;
+        if (R.ctx->GetData(R.qEnd[i], &t1, sizeof(t1), D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK) continue;
+        R.qIssued[i] = false;
+        if (dj.Disjoint || !dj.Frequency) continue;
+        float ms = (float)((double)(t1 - t0) * 1000.0 / (double)dj.Frequency);
+        R.gpuMsSum += ms; ++R.gpuMsN; if (ms > R.gpuMsMax) R.gpuMsMax = ms;
+    }
+    R.qFrame++;
 }
 
 // ================================================================== frame tracking hooks
@@ -869,6 +914,8 @@ static void FrameUpdate() {
             (int)R.gs.worldLoaded, (int)R.gs.cameraValid, R.gs.camPos.x, R.gs.camPos.y, R.gs.camPos.z, R.gs.sta0, R.gs.sta1,
             R.gs.roomCount, R.gs.roomCount ? R.gs.rooms[0].id : 0, R.openness, R.linSRV ? "yes" : "no",
             R.usePresentMode ? "present" : "scene", R.sceneFrames, g_weather.DescribeState(buf, sizeof(buf)));
+        if (R.gpuMsN) Log("gpu: weather pass avg %.3f ms, max %.3f ms over %d frames", R.gpuMsSum / R.gpuMsN, R.gpuMsMax, R.gpuMsN);
+        R.gpuMsSum = 0; R.gpuMsN = 0; R.gpuMsMax = 0;
     }
 }
 
@@ -929,6 +976,7 @@ static void ProbeLinearDepth() {
 }
 
 static void EndFrame() {
+    CollectGpuTiming();
     if (R.linCand && R.linCandDraws > 50) ChooseLinearDepth(R.linCand);
     R.linCandDraws = 0;
     ProbeLinearDepth();

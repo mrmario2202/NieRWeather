@@ -10,6 +10,7 @@ struct WeatherOutput {
     float particleVis = 0;  // 0..1 multiplier for particles (pause hides them instantly-ish)
     float audioDuck = 0;    // 0..1
     float flash = 0;        // lightning flash brightness 0..1 this frame
+    float groundWet = 0;    // 0..1 accumulated ground wetness / puddle level (builds up during rain, dries slowly)
     int zone = 0;
     bool active = false;    // something visible
     // audio commands (apply when audioChanged)
@@ -53,6 +54,7 @@ private:
     bool pendingForce_ = false;
     EventKind pendingForceKind_ = EventKind::Normal;
     int previewZone_ = -1;
+    float wetAccum_ = 0;
     wxa::Weather audioType_ = wxa::Weather::None;
     bool audioOn_ = false;
     int lastLoggedZone_ = -1;
