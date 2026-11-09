@@ -52,16 +52,14 @@ void FootstepSynth::Start(const Event& e) {
         }
     } else {
         bool puddle = e.kind == (uint8_t)StepKind::Puddle;
-        v.len = (int32_t)((puddle ? (e.heavy ? 420.f : 300.f) : (e.heavy ? 180.f : 120.f)) * ms);
-        v.nDrops = puddle ? 5 + (int)(Uni() * 5.f) : 1 + (int)(Uni() * 3.f);
-        if (v.nDrops > 10) v.nDrops = 10;
-        for (int d = 0; d < v.nDrops; ++d) {
+        v.len = (int32_t)((puddle ? (e.heavy ? 380.f : 260.f) : (e.heavy ? 160.f : 110.f)) * ms);
+        // spatter: short bursts of bright noise (water thrown up and landing), no pitched droplets
+        v.nGrains = puddle ? 8 + (int)(Uni() * 6.f) : 2 + (int)(Uni() * 3.f);
+        for (int g = 0; g < v.nGrains; ++g) {
             float u = Uni();
-            v.dropAt[d] = (int32_t)((puddle ? 25.f + u * 230.f : 8.f + u * 70.f) * ms);
-            v.dropF[d] = puddle ? 700.f + 1100.f * Uni() : 2200.f + 2800.f * Uni();      // bubble "bloops" vs tiny ticks
-            v.dropChirp[d] = puddle ? 1.f + 0.9f * Uni() : 1.f;                          // upward chirp (Minnaert bubble)
-            v.dropDecay[d] = expf(-1.f / ((puddle ? 10.f + 18.f * Uni() : 3.f + 4.f * Uni()) * ms));
-            v.dropAmp[d] = (puddle ? 0.22f : 0.12f) * (0.4f + 0.6f * Uni()) * (1.f - 0.4f * u);
+            v.grainAt[g] = (int32_t)((puddle ? 6.f + u * u * 200.f : 4.f + u * 45.f) * ms);
+            v.grainLen[g] = (int32_t)((puddle ? 2.f + 7.f * Uni() : 1.5f + 3.f * Uni()) * ms);
+            v.grainAmp[g] = (puddle ? 0.55f : 0.35f) * (0.35f + 0.65f * Uni()) * (1.f - 0.6f * u);
         }
     }
 }
@@ -112,17 +110,19 @@ void FootstepSynth::Mix(float* out, uint32_t frames, float master) {
                 v.bp1 += 0.35f * (hp - v.bp1);
                 float washEnv = (tm < 4.f ? tm / 4.f : 1.f) * expf(-tm / (puddle ? (v.heavy ? 110.f : 75.f) : 30.f));
                 s += v.bp1 * washEnv * (puddle ? 0.65f : 0.42f);
-                // droplets: decaying sines; puddle drops chirp upwards like bubbles
-                for (int k = 0; k < v.nDrops; ++k) {
-                    int32_t dt = v.t - v.dropAt[k];
-                    if (dt < 0) continue;
-                    float env = v.dropAmp[k] * powf(v.dropDecay[k], (float)dt);
-                    if (env < 1e-4f) continue;
-                    float f = v.dropF[k] * (1.f + (v.dropChirp[k] - 1.f) * fminf(dt / (12.f * ms), 1.f));
-                    v.dropPh[k] += 6.2831853f * f / fs_;
-                    if (v.dropPh[k] > 6.2831853f) v.dropPh[k] -= 6.2831853f;
-                    s += sinf(v.dropPh[k]) * env;
+                // spatter grains: band-passed noise (~2-6 kHz), each a short smooth burst
+                v.hpOut += 0.55f * (hp - v.hpOut);
+                v.bp2 += 0.25f * (v.hpOut - v.bp2);
+                float spat = v.hpOut - v.bp2;
+                float grains = 0.f;
+                for (int k = 0; k < v.nGrains; ++k) {
+                    int32_t dt = v.t - v.grainAt[k];
+                    if (dt >= 0 && dt < v.grainLen[k]) {
+                        float ph = (float)dt / v.grainLen[k];
+                        grains += v.grainAmp[k] * sinf(3.14159f * ph) * (1.f - ph);
+                    }
                 }
+                s += spat * grains * 1.6f;
             }
             s *= g * 0.5f;
             // soft clip for safety

@@ -582,8 +582,10 @@ void WeatherSynth::processChunk(float* out, int n) {
     if (P[DropGain] > 0.0f && P[DropRate] > 0.0f) {
         int k = poisson(r, P[DropRate] * dt);
         for (int j = 0; j < k; ++j)
-            drops_.spawn(r, fs, n, P[DropGain] * kDropNorm, P[DropFLo], P[DropFHi], P[DropRing], P[DropBubble],
-                         0.00025f, 0.35f);
+            // rain on hard ground is a dry broadband tick: a very short ring and no bubble tones
+            // (the resonant rings + Minnaert bubbles sounded like a pot of boiling water)
+            drops_.spawn(r, fs, n, P[DropGain] * kDropNorm, P[DropFLo], P[DropFHi], std::fmin(P[DropRing], 0.0007f),
+                         0.0f, 0.00025f, 0.35f);
     }
     if (P[LeafGain] > 0.0f && P[LeafRate] > 0.0f) {
         int k = poisson(r, P[LeafRate] * dt);
@@ -594,7 +596,7 @@ void WeatherSynth::processChunk(float* out, int n) {
     if (P[DripGain] > 0.0f && P[DripRate] > 0.0f) {
         int k = poisson(r, P[DripRate] * dt);
         for (int j = 0; j < k; ++j)
-            drips_.spawn(r, fs, n, P[DripGain] * kDripNorm, 450.0f, 1600.0f, 0.010f, 0.85f, 0.0008f, 0.9f);
+            drips_.spawn(r, fs, n, P[DripGain] * kDripNorm, 1400.0f, 4200.0f, 0.0016f, 0.0f, 0.0006f, 0.9f);   // soft "tap", no bloop
     }
     drops_.process(L, R, n, r);
     leaves_.process(L, R, n, r);
