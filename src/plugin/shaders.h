@@ -274,6 +274,10 @@ float4 PS_Atmosphere(FsOut i) : SV_Target
 // sky openness: fraction of samples in the upper part of the screen that see open sky
 float4 PS_Openness(FsOut i) : SV_Target
 {
+    // t2 = last frame's result. The brightness reference is persistent: it only learns from open sky and
+    // eases towards it, so pointing the camera at dark buildings / the ground no longer darkens the weather.
+    float prevRef = gRef.Load(int3(0, 0, 0)).y;
+    bool havePrev = prevRef > 1e-5 && prevRef < 1e4;
     float open = 0, n = 0, skyN = 0, skyL = 0, allL = 0;
     [loop] for (int y = 0; y < 8; ++y)
     [loop] for (int x = 0; x < 16; ++x)
@@ -286,12 +290,18 @@ float4 PS_Openness(FsOut i) : SV_Target
         bool farGeo = !s && ViewZ(dv) > 15.0;   // distant structures are not a roof over the camera
         open += (s || farGeo) ? 1 : 0;
         skyN += s ? 1 : 0;
-        skyL += s ? l : 0;
+        skyL += s ? (havePrev ? min(l, prevRef * 3.0) : l) : 0;   // the sun / lightning shouldn't yank it up
         allL += l;
         n += 1;
     }
-    float ref = skyN > 0.5 ? skyL / skyN : allL / n * 1.3;
-    // "a bit of open air visible" counts as mostly open: an alley still gets rain
+    float ref;
+    if (skyN >= 6) {
+        float target = skyL / skyN;
+        ref = havePrev ? lerp(prevRef, target, 0.03) : target;   // ~0.5 s at 60 fps
+    } else {
+        // not enough sky in view: keep what we had; only bootstrap from the scene if we have nothing yet
+        ref = havePrev ? prevRef : allL / n * 1.3;
+    }
     return float4(saturate(open / n * 2.5), ref, allL / n, skyN / n);
 }
 float4 PS_DebugDepth(FsOut i) : SV_Target

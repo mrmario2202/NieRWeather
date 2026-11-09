@@ -128,6 +128,8 @@ struct Renderer {
     ID3D11Texture2D* openTex = nullptr;             // 1x1 RGBA16F: x openness, y sky/scene brightness reference
     ID3D11RenderTargetView* openRTV = nullptr;
     ID3D11ShaderResourceView* openSRV = nullptr;
+    ID3D11Texture2D* openPrev = nullptr;            // last frame's result: the brightness reference is persistent
+    ID3D11ShaderResourceView* openPrevSRV = nullptr;
     ID3D11Texture2D* openStaging[3] = {};
     int openFrame = 0;
     float openness = 1.f;      // smoothed
@@ -273,9 +275,13 @@ static bool CreatePipeline() {
     td.SampleDesc.Count = 1;
     td.Usage = D3D11_USAGE_DEFAULT;
     td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
-    if (FAILED(R.dev->CreateTexture2D(&td, nullptr, &R.openTex))) return false;
+    static const float kZero4[4] = {0, 0, 0, 0};
+    D3D11_SUBRESOURCE_DATA zero = {kZero4, sizeof(kZero4), 0};
+    if (FAILED(R.dev->CreateTexture2D(&td, &zero, &R.openTex))) return false;
     R.dev->CreateRenderTargetView(R.openTex, nullptr, &R.openRTV);
     R.dev->CreateShaderResourceView(R.openTex, nullptr, &R.openSRV);
+    if (FAILED(R.dev->CreateTexture2D(&td, &zero, &R.openPrev))) return false;
+    R.dev->CreateShaderResourceView(R.openPrev, nullptr, &R.openPrevSRV);
     td.Usage = D3D11_USAGE_STAGING;
     td.BindFlags = 0;
     td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
@@ -602,9 +608,10 @@ static void RenderWeather(ID3D11RenderTargetView* targetRTV, ID3D11Texture2D* ta
     {
         D3D11_VIEWPORT v1 = {0, 0, 1, 1, 0, 1};
         R.ctx->RSSetViewports(1, &v1);
+        R.ctx->CopyResource(R.openPrev, R.openTex);
         oOMSetRT(R.ctx, 1, &R.openRTV, nullptr);
-        ID3D11ShaderResourceView* srvs[2] = {R.sceneSRV, R.linSRV};
-        R.ctx->PSSetShaderResources(0, 2, srvs);
+        ID3D11ShaderResourceView* srvs[3] = {R.sceneSRV, R.linSRV, R.openPrevSRV};
+        R.ctx->PSSetShaderResources(0, 3, srvs);
         R.ctx->PSSetShader(R.psOpen, nullptr, 0);
         oDraw(R.ctx, 3, 0);
         R.ctx->PSSetShaderResources(0, 3, nullSRV);
