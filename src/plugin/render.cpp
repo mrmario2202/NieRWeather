@@ -613,10 +613,11 @@ static void RenderWeather(ID3D11RenderTargetView* targetRTV, ID3D11Texture2D* ta
         }
         R.ctx->VSSetShader(R.vsPart, nullptr, 0);
         R.ctx->PSSetShader(R.psPart, nullptr, 0);
-        struct { float amount; int type; int maxCount; float box; float fall; } layers[3] = {
+        struct { float amount; int type; int maxCount; float box; float fall; } layers[4] = {
             {L.rain, 1, 16000, 28.f, 9.5f},
             {L.snow, 2, 9000, 26.f, 1.3f},
             {L.sand, 3, 15000, 34.f, 0.f},
+            {L.rain, 4, 1800, 0.f, 0.f},   // ground splashes
         };
         for (auto& ly : layers) {
             float a = ly.amount * vis;

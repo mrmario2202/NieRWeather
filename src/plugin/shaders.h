@@ -304,12 +304,56 @@ struct PartOut
     float2 uv : TEXCOORD0;     // x across (-1..1), y along (0..1)
     float viewZ : TEXCOORD1;
     float alpha : TEXCOORD2;
+    float age : TEXCOORD3;     // splash: 0..1 through its short life
+    float seed : TEXCOORD4;    // splash: per-splash random
 };
 
 float4 Project(float3 w) { return mul(float4(w, 1), gViewProj); }
 
+// rain splashes: each instance repeatedly picks a random visible ground point and plays a ~0.25 s crown there
+PartOut VS_Splash(uint vid, uint iid)
+{
+    PartOut o = (PartOut)0;
+    float t = gCamPosTime.w;
+    float life = 0.20 + 0.10 * Hash(iid * 7u + 3u);
+    float tt = t / life + Hash(iid * 13u + 5u) * 50.0;
+    uint slot = (uint)floor(tt);
+    float age = frac(tt);
+    uint s = iid * 92821u + slot * 68917u;
+    float2 uv = float2(Hash(s), lerp(0.30, 1.0, Hash(s + 1u)));   // the ground is mostly in the lower part of the view
+    int2 spx = int2(uv * gScreen.xy);
+    float dv = RawDepthAt(uv);
+    float dist = ViewZ(dv);
+    bool ok = gDepthParams.w > 0.5 && !IsSky(dv) && dist < 35.0 && dist > 1.0;
+
+    float3 p = WorldPosAt(spx);
+    float3 pr = WorldPosAt(spx + int2(2, 0)), pd = WorldPosAt(spx + int2(0, 2));
+    float3 n = normalize(cross(pd - p, pr - p));
+    if (n.y < 0) n = -n;
+    ok = ok && n.y > 0.8 && length(pr - p) < 0.5 && length(pd - p) < 0.5;   // flat ground, not an edge
+
+    uint corner = vid % 6u;
+    float2 q = float2((corner == 1 || corner == 2 || corner == 4) ? 1 : -1,
+                      (corner == 2 || corner == 4 || corner == 5) ? 1 : 0);
+    float3 toCam = gCamPosTime.xyz - p;
+    float3 right = normalize(cross(float3(0, 1, 0), toCam));
+    float scale = 0.8 + 0.5 * Hash(s + 2u);
+    float3 w = p + toCam * (0.06 / max(length(toCam), 0.1))      // nudge towards the camera so it isn't buried
+             + right * q.x * 0.13 * scale + float3(0, 1, 0) * (q.y * 0.16 - 0.02) * scale;
+    float4 c = Project(w);
+    o.pos = c;
+    o.viewZ = c.w;
+    o.uv = q;
+    o.age = age;
+    o.seed = Hash(s + 3u);
+    o.alpha = ok ? saturate((35.0 - dist) / 10.0) : 0;
+    if (!ok) o.pos = float4(0, 0, -1, 1);   // cull
+    return o;
+}
+
 PartOut VS_Particles(uint vid : SV_VertexID, uint iid : SV_InstanceID)
 {
+    if (gParticle.x > 3.5) return VS_Splash(vid, iid);
     PartOut o;
     float type = gParticle.x;
     float box = gParticle.z;
@@ -345,6 +389,8 @@ PartOut VS_Particles(uint vid : SV_VertexID, uint iid : SV_InstanceID)
     float2 q = float2((corner == 1 || corner == 2 || corner == 4) ? 1 : -1,
                       (corner == 2 || corner == 4 || corner == 5) ? 1 : 0);
     o.uv = q;
+    o.age = 0;
+    o.seed = 0;
 
     float4 c0 = Project(w);
     float pxSize;
@@ -389,10 +435,40 @@ float4 PS_Particles(PartOut i) : SV_Target
     {
         float2 uv = i.pos.xy * gScreen.zw;
         float sceneZ = ViewZ(RawDepthAt(uv));
-        a *= saturate((sceneZ - i.viewZ) / 0.6);   // soft depth test against the scene
+        float soft = type > 3.5 ? 0.05 : 0.6;     // splashes sit right on the ground
+        a *= saturate((sceneZ - i.viewZ + (type > 3.5 ? 0.03 : 0.0)) / soft);   // soft depth test against the scene
     }
     float3 col;
-    if (type < 1.5)
+    if (type > 3.5)
+    {
+        // crown: a thin rim that rises and collapses, plus 3-5 droplets thrown out on random parabolas
+        float age = i.age;
+        float2 q = i.uv;            // x -1..1 across, y 0..1 up
+        float sd = i.seed;
+        // rim: two short walls at the expanding radius, height rises then falls
+        float r = 0.15 + age * 0.55;
+        float rimH = 0.32 * sin(saturate(age * 1.6) * 3.14159);
+        float flare = r + q.y * 0.9;   // crown walls lean outwards as they rise
+        float wall = exp(-pow(abs(q.x) - flare, 2) * 900.0) * saturate(1 - q.y / max(rimH, 1e-3)) * step(q.y, rimH);
+        float base = exp(-q.y * q.y * 400.0) * saturate(1 - abs(q.x) / (r + 0.05)) * (1 - age) * 0.5;
+        float aD = 0;
+        int nDrops = 3 + (int)(sd * 2.99);
+        [unroll] for (int k = 0; k < 5; ++k)
+        {
+            if (k >= nDrops) break;
+            float h1 = frac(sd * 13.7 + k * 0.618), h2 = frac(sd * 7.3 + k * 0.414), h3 = frac(sd * 3.1 + k * 0.732);
+            float vx = (h1 * 2 - 1) * 1.1;
+            float vy = 1.3 + 1.6 * h2;
+            float ag = age * (0.85 + 0.3 * h3);
+            float2 dp = float2(vx * ag, vy * ag - 4.6 * ag * ag);
+            float2 vel = normalize(float2(vx, vy - 9.2 * ag) + 1e-4);
+            float2 d = q - dp;
+            float along = dot(d, vel), across = dot(d, float2(-vel.y, vel.x));
+            aD += exp(-(along * along * 260.0 + across * across * 2600.0)) * step(0.0, dp.y);
+        }
+        a *= saturate(aD * 0.85 + wall * 0.3 + base * 0.7) * (1 - age * age) * 0.65;
+        col = lerp(float3(0.82, 0.85, 0.9), gFog.rgb, 0.35) * RefLuma() * 0.95 * gGrade.y;
+    }    else if (type < 1.5)
     {
         float across = 1 - abs(i.uv.x);
         float along = saturate(i.uv.y * 4) * saturate((1 - i.uv.y) * 2);

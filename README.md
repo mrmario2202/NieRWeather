@@ -14,7 +14,7 @@ Purely visual: no gameplay changes.
 | Flooded City | Sea storm with lightning | storm, surf, thunder |
 | Factory (off by default), Bunker, Tower, Copied City, underground areas | none | none |
 
-During rain the ground gets wet: darker, faintly reflective surfaces, and puddles on flat smooth ground that grow over about a minute of rain, reflect the scene (screen-space reflections) with raindrop ripples, and dry over a few minutes after the rain ends. Measured cost of the whole weather pass: ~0.7 ms per frame at 2048x1280.
+During rain the ground gets wet: darker, faintly reflective surfaces, and puddles on flat smooth ground that grow over about a minute of rain, reflect the scene (screen-space reflections) with raindrop ripples, and dry over a few minutes after the rain ends. Raindrops splash on visible flat ground (more in heavy rain, none under cover). Measured cost of the whole weather pass: ~0.95 ms per frame at 2048x1280 in the heaviest storm.
 
 Weather is rolled every ~20 minutes of outdoor play (25% chance), lasts 5-15 minutes and fades in/out over 60 s.
 It never starts during cutscenes, movies, hacking, flight-unit sections or menus, and fades out quickly if one begins.
@@ -57,6 +57,7 @@ Hotkeys (`Hotkeys=1`):
   hardware occlusion and its linear-depth target (view distance / 10000) for fog, soft particles and a sky-openness
   estimate that stops rain under roofs and indoors. Fog and particle brightness are calibrated to the game's own sky.
 - **Wet ground:** world position and surface normal are reconstructed per pixel from the linear depth; up-facing smooth surfaces get wetness, world-anchored noise puddles (level follows accumulated rain), procedural ripple rings and screen-space reflections refined by bisection, falling back to the overcast sky colour.
+- **Splashes:** each splash instance picks a random visible pixel, reconstructs the ground point and normal from the linear depth, and plays a ~0.25 s crown (flaring rim + 3-5 droplets on parabolas) there if the surface is flat and up-facing.
 - **Audio:** procedural synthesis (no samples) through XAudio2; ducks in menus/cutscenes, muffles under cover.
 
 ## Build
