@@ -55,6 +55,11 @@ of tracing screen-space reflections; `SurfaceOcclusion=1` uses more precise visi
 and snow. Surface occlusion costs extra GPU time and cannot detect off-screen roofs. Defaults are reflections on
 and precise surface occlusion off.
 
+Weather alerts: when new weather arrives (and you are not in a menu, cutscene or loading screen) an incoming-call ring
+plays and a small panel slides in on the left of the screen, e.g. "WEATHER ALERT / CITY RUINS - Thunderstorm
+approaching. Lightning activity confirmed." It stays about 6 seconds and waits through menus. `[General]
+Announcements=0` turns it off; `AnnouncementVolume` sets the ring's volume relative to `Volume`.
+
 Wetness and snow stay with their area. Traveling from snowy City Ruins to the Desert does not bring snow or puddles
 along; the City keeps developing or drying its own surfaces while you are away. Melting snow leaves wet ground.
 
@@ -89,6 +94,12 @@ Hotkeys (`Hotkeys=1`; ignored while Alt, Ctrl or Shift is held, so overlay short
 - **Footprints:** while the followed character is grounded on snow cover, a print is placed every stride (left/right
   alternating, stride length from speed). The last 48 go to the shader in four spatial groups; each is a boot-sized
   hollow with a scuffed ring that fades as fresh snow fills it.
+- **Screenshot comparison (development):** `tools/visual_check.ps1` captures the views in `tests/visual/views.json`
+  with the mod's `freeze` test mode (pinned particle time and wind, instant fades, no random lightning), waits for the
+  game camera to stop drifting, and compares each view with its baseline on a 16 x 10 tile grid. Thresholds per tile
+  and for the whole frame come from `-Calibrate` (three captures in a row measure the game's own idle animation / HUD
+  noise; the HUD corners are masked). It writes one report image (baseline | current | difference) for changed views.
+  `-Update` stores new baselines; `-ViewsFile tests\visual\views_detect.json` is a self-test that must fail.
 - **Test tools (development):** the mod reads commands from `NieRWeather.cmd` next to the DLL (list in
   `src/plugin/devtools.h`): force weather, preview zones, in-game screenshots (`shot`, saved under `shots\`), a virtual
   XInput controller (`pad` / `move` / `cam` / `approach`), teleport, and checked macros that drive the game's own menus.

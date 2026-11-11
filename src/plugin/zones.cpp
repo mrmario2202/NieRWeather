@@ -162,6 +162,26 @@ static Look FloodedCityStorm() {
     return l;
 }
 
+void AlertText(int zone, EventKind kind, const wchar_t** place, const wchar_t** body) {
+    static const wchar_t* kPlace[Zone_Count] = {L"UNKNOWN AREA", L"CITY RUINS", L"RESISTANCE CAMP", L"FACTORY",
+                                                L"AMUSEMENT PARK", L"PASCAL'S VILLAGE", L"DESERT ZONE", L"FOREST ZONE",
+                                                L"FLOODED CITY"};
+    *place = (zone >= 0 && zone < Zone_Count) ? kPlace[zone] : kPlace[0];
+    bool city = zone == Zone_CityRuins || zone == Zone_ResistanceCamp;
+    if (city && kind == EventKind::Snow) *body = L"Snowfall detected. Origin unknown.";
+    else if (city && kind == EventKind::Storm) *body = L"Thunderstorm approaching. Lightning activity confirmed.";
+    else switch (zone) {
+        case Zone_CityRuins: case Zone_ResistanceCamp: *body = L"Rain approaching."; break;
+        case Zone_AmusementPark: *body = L"Light rain approaching."; break;
+        case Zone_PascalsVillage: *body = L"Gentle rain approaching."; break;
+        case Zone_Desert: *body = L"Sandstorm approaching. Visibility will drop."; break;
+        case Zone_Forest: *body = L"Mist and drizzle approaching."; break;
+        case Zone_FloodedCity: *body = L"Storm front approaching from the sea."; break;
+        case Zone_Factory: *body = L"Airborne dust levels rising."; break;
+        default: *body = L"Weather change detected."; break;
+    }
+}
+
 const char* EventKindName(EventKind k) {
     switch (k) { case EventKind::Normal: return "normal"; case EventKind::Snow: return "snow"; case EventKind::Storm: return "storm"; default: return "none"; }
 }

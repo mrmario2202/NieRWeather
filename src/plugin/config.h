@@ -38,6 +38,8 @@ struct Config {
     bool surfaceOcclusion = false; // optional per-pixel roof checks for wet/snow ground (extra GPU cost)
     bool wetFootsteps = false;     // splashy/crunchy footstep sounds on wet ground or snow
     float footstepVolume = 1.0f;
+    bool announcements = true;     // ring + HUD message when weather starts
+    float announcementVolume = 1.0f;
     bool characterWetness = true; // soak 2B/partner in rain via the game's wet system
 
     // [Debug]

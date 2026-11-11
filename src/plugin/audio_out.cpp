@@ -1,4 +1,5 @@
 ﻿#include "audio_out.h"
+#include "alert_ring.h"
 #include "footsteps.h"
 #include <xaudio2.h>
 #include <atomic>
@@ -118,9 +119,27 @@ static void MixFootsteps(float* out, uint32_t frames) {
     }
 }
 
+// ---- weather alert ring (alert_ring.h): requested from any thread, generated here on the audio worker
+static std::atomic<uint32_t> g_alertReq{0};
+static std::atomic<float> g_alertGain{0.8f};
+static uint32_t g_alertSeen = 0;
+static AlertRing g_ring;
+
+void AudioPlayAlert(float gain) {
+    g_alertGain.store(std::isfinite(gain) ? fmaxf(0.f, fminf(gain, 2.f)) : 0.f);
+    g_alertReq.fetch_add(1, std::memory_order_release);
+}
+
+static void MixAlert(float* out, uint32_t frames) {
+    uint32_t req = g_alertReq.load(std::memory_order_acquire);
+    if (req != g_alertSeen) { g_alertSeen = req; g_ring.Start(g_alertGain.load(std::memory_order_relaxed)); }
+    g_ring.Mix(out, frames, (float)kRate);
+}
+
 static HRESULT Submit(int i) {
     g_synth->render(g_buf[i], kFrames);
     MixFootsteps(g_buf[i], kFrames);
+    MixAlert(g_buf[i], kFrames);
     ProtectMix(g_buf[i], kFrames * 2);
     XAUDIO2_BUFFER b = {};
     b.AudioBytes = kFrames * 2 * sizeof(float);

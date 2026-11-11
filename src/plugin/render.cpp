@@ -5,6 +5,7 @@
 #include "config.h"
 #include "devtools.h"
 #include "game.h"
+#include "hud.h"
 #include "shaders.h"
 #include "weather.h"
 #include <d3d11.h>
@@ -146,6 +147,8 @@ struct Renderer {
     DsvCount dsvCounts[8] = {};
     int dsvCountN = 0;
     bool injectedThisFrame = false;
+    bool skipWeather = false;           // test capture (shotdiff): this frame is drawn without the weather
+    bool resetRef = false;              // test: forget the learned sky brightness / openness (relearn from this view)
     bool sceneBoundThisFrame = false;   // the HDR scene target was bound with the scene depth this frame
     bool autoFallback = false;          // Present mode chosen automatically (switches back if the scene shows up)
     int noLinFrames = 0;                // scene frames without a linear depth target
@@ -161,6 +164,7 @@ struct Renderer {
     GameState gs{};
     WeatherOutput wo{};
     double lastTime = 0;
+    float frameDt = 0;   // seconds since the previous Present
     float time = 0;
     double windOffX = 0, windOffZ = 0;   // integrated wind displacement for the particles
     float mistFloor = 0;                 // world height the low mist settles on (follows the ground the player walks on)
@@ -716,6 +720,7 @@ static void ReadOpenness() {
 
 // Draws the weather into `targetTex` (the game's HDR scene buffer before bloom/tonemap/UI, or the backbuffer as a fallback).
 static void RenderWeather(ID3D11RenderTargetView* targetRTV, ID3D11Texture2D* targetTex) {
+    if (R.skipWeather) return;
     if (R.failed || !R.ctx || !targetRTV || !targetTex) return;
     const WeatherOutput& wo = R.wo;
     if (!wo.active && R.debugView == 0) return;
@@ -759,6 +764,7 @@ static void RenderWeather(ID3D11RenderTargetView* targetRTV, ID3D11Texture2D* ta
     f.bolt0[0] = wo.boltX; f.bolt0[1] = wo.boltY; f.bolt0[2] = wo.boltZ; f.bolt0[3] = wo.boltIntensity;
     f.bolt1[0] = wo.boltSeed; f.bolt1[1] = wo.boltDist; f.bolt1[2] = wo.boltDebug ? 1.f : 0.f;
     f.snow[0] = clamp01(wo.snowCover * cover); f.snow[1] = wo.snowMelting ? 1.f : 0.f;
+    f.snow[3] = g_weather.Frozen() ? 1.f : 0.f;
     f.windOff[0] = (float)R.windOffX; f.windOff[2] = (float)R.windOffZ;
     f.windOff[1] = g_cfg.surfaceOcclusion ? 1.f : 0.f;
     f.windOff[3] = g_cfg.puddleReflections ? 0.f : 1.f;
@@ -802,6 +808,11 @@ static void RenderWeather(ID3D11RenderTargetView* targetRTV, ID3D11Texture2D* ta
     {
         D3D11_VIEWPORT v1 = {0, 0, 1, 1, 0, 1};
         R.ctx->RSSetViewports(1, &v1);
+        if (R.resetRef) {   // the reference then bootstraps from this view, like the first weather frame after boot
+            const float zero[4] = {0, 0, 0, 0};
+            R.ctx->ClearRenderTargetView(R.openRTV, zero);
+            R.resetRef = false;
+        }
         R.ctx->CopyResource(R.openPrev, R.openTex);
         oOMSetRT(R.ctx, 1, &R.openRTV, nullptr);
         ID3D11ShaderResourceView* srvs[3] = {R.sceneSRV, R.linSRV, R.openPrevSRV};
@@ -1228,8 +1239,10 @@ static void PollHotkeys() {
 static void FrameUpdate() {
     double now = NowSeconds();
     float dt = R.lastTime > 0 ? (float)(now - R.lastTime) : 0.f;
+    R.frameDt = fminf(fmaxf(dt, 0.f), 0.25f);
     R.lastTime = now;
-    R.time += dt;
+    if (g_weather.Frozen()) R.time = 100.f;   // test mode: the same particle frame every time
+    else R.time += dt;
     if (R.time > 3600.f) { R.time -= 3600.f; R.windOffX = R.windOffZ = 0; }  // keep float precision for particle motion
 
     GameReadState(&R.gs);
@@ -1243,6 +1256,15 @@ static void FrameUpdate() {
     }
     R.openness = approach(R.openness, R.opennessRaw, dt, 0.6f);
     R.wo = g_weather.Update(R.gs, dt, R.openness);
+    // weather alert: an incoming-call ring and a HUD panel when new weather becomes visible (not in test freeze mode,
+    // so screenshot comparisons stay clean)
+    if (R.wo.announce && g_cfg.announcements && !g_weather.Frozen()) {
+        const wchar_t *place = nullptr, *body = nullptr;
+        AlertText(R.wo.announceZone, R.wo.announceKind, &place, &body);
+        HudShow(place, body);
+        AudioPlayAlert(g_cfg.volume * g_cfg.announcementVolume);
+        Log("announce: %s in %s", EventKindName(R.wo.announceKind), ZoneName(R.wo.announceZone));
+    }
     if (R.gs.cameraValid) {
         // mist floor: drops quickly to new low ground, rises only slowly (climbing a tower leaves the mist below)
         float ground = R.gs.playerValid ? R.gs.playerPos.y : R.gs.camPos.y - 1.6f;
@@ -1251,8 +1273,13 @@ static void FrameUpdate() {
             else R.mistFloor = approach(R.mistFloor, ground, dt, ground > R.mistFloor ? 60.f : 6.f);
         }
     }
-    R.windOffX += R.wo.look.windX * dt;
-    R.windOffZ += R.wo.look.windZ * dt;
+    if (g_weather.Frozen()) {   // test mode: fixed wind displacement as well
+        R.windOffX = R.wo.look.windX * 100.0;
+        R.windOffZ = R.wo.look.windZ * 100.0;
+    } else {
+        R.windOffX += R.wo.look.windX * dt;
+        R.windOffZ += R.wo.look.windZ * dt;
+    }
 
     if (auto* s = Synth()) {
         if (R.wo.audioChanged) {
@@ -1386,6 +1413,8 @@ static void EndFrame() {
     R.logDrawsSinceBind = 0;
 }
 
+void RenderResetReference() { R.resetRef = true; Log("render: brightness reference reset"); }
+
 void RenderSetDebugView(int v) { R.debugView = v < 0 || v > 2 ? 0 : v; Log("debug view %d", R.debugView); }
 void RenderLogStatus() {
     char state[512];
@@ -1448,6 +1477,25 @@ static void CaptureBackbuffer(const std::wstring& path) {
     Log("shot: %ls (%ux%u)", path.c_str(), w, h);
 }
 
+// Weather alert panel, drawn over the finished frame (the game's HUD included).
+static void DrawHud() {
+    if (!HudActive() || !R.bbRTV || !R.ctx || R.bbDesc.SampleDesc.Count != 1) return;
+    bool hidden = IsPausedUI(R.gs) || IsSuppressed(R.gs);
+    t_inOurCode = true;
+    StateBackup sb;
+    sb.Save(R.ctx);
+    oOMSetRT(R.ctx, 1, &R.bbRTV, nullptr);
+    D3D11_VIEWPORT vp = {0, 0, (float)R.bbDesc.Width, (float)R.bbDesc.Height, 0, 1};
+    R.ctx->RSSetViewports(1, &vp);
+    R.ctx->IASetInputLayout(nullptr);
+    R.ctx->GSSetShader(nullptr, nullptr, 0);
+    R.ctx->HSSetShader(nullptr, nullptr, 0);
+    R.ctx->DSSetShader(nullptr, nullptr, 0);
+    HudDraw(R.dev, R.ctx, R.bbDesc.Width, R.bbDesc.Height, R.frameDt, hidden);
+    sb.Restore(R.ctx);
+    t_inOurCode = false;
+}
+
 static void OnPresent(IDXGISwapChain* sc) {
     if (!R.presentSeen) {
         R.presentSeen = true;
@@ -1468,8 +1516,11 @@ static void OnPresent(IDXGISwapChain* sc) {
     EnsureBackbuffer();
     FrameUpdate();
     if (!R.injectedThisFrame && R.usePresentMode) RenderWeather(R.bbRTV, R.backbuffer);
+    DrawHud();
     std::wstring shot;
-    if (DevTakeShot(&shot)) CaptureBackbuffer(shot);
+    bool skipNext = false;
+    if (DevTakeShot(&shot, &skipNext)) CaptureBackbuffer(shot);
+    R.skipWeather = skipNext;   // test capture: only the very next frame
     EndFrame();
 }
 

@@ -10,7 +10,7 @@ $zig = Join-Path $env:LOCALAPPDATA 'zig\zig-x86_64-windows-0.17.1\zig.exe'
 $out = Join-Path $root 'build'
 New-Item -ItemType Directory -Force $out | Out-Null
 
-$cpp = @('common','config','zones','game','weather','audio_out','footsteps','render','devtools','main') | ForEach-Object { Join-Path $root "src\plugin\$_.cpp" }
+$cpp = @('common','config','zones','game','weather','audio_out','footsteps','render','hud','devtools','main') | ForEach-Object { Join-Path $root "src\plugin\$_.cpp" }
 $cpp += Join-Path $root 'src\third_party\weather_audio.cpp'
 $c = Join-Path $root 'src\plugin\vtidx.c'
 
@@ -24,7 +24,7 @@ if ($LASTEXITCODE) { throw 'vtidx.c failed' }
 
 $args = @('c++', '-target', 'x86_64-windows-gnu', '-shared', '-O2', '-std=c++17', '-fno-exceptions',
           '-Wall', '-Wno-unused-function', '-Wno-missing-braces',
-          '-o', (Join-Path $out 'NieRWeather.dll')) + $cpp + $objs + @((Join-Path $out 'vtidx.o'), '-lole32', '-luser32', '-ldxguid')
+          '-o', (Join-Path $out 'NieRWeather.dll')) + $cpp + $objs + @((Join-Path $out 'vtidx.o'), '-lole32', '-luser32', '-lgdi32', '-ldxguid')
 & $zig @args
 if ($LASTEXITCODE) { throw 'build failed' }
 Get-Item (Join-Path $out 'NieRWeather.dll') | Select-Object Name, Length, LastWriteTime

@@ -23,7 +23,7 @@ cbuffer Frame : register(b0)
     float4 gPlayer;          // xyz followed character position (feet), w valid
     float4 gBolt0;           // xyz lightning bolt base, w intensity
     float4 gBolt1;           // x seed, y distance
-    float4 gSnow;            // x snow cover, y melting
+    float4 gSnow;            // x snow cover, y melting, w test freeze (per-frame brightness reference)
     float4 gWindOff;         // xz wind displacement; y precise surface roof checks, w disable screen-space reflections
     float4 gMist;            // x ground height the mist settles on, y falloff with height (1/m, 0 = even fog), z even share,
                              // w cloud deck contrast (0 = flat overcast)
@@ -467,6 +467,12 @@ float4 PS_Openness(FsOut i) : SV_Target
     }
     // too few upward rays (camera looking down): keep the previous openness
     float openness = n >= 12 ? saturate(open / n * 2.5) : prevOpen;
+    if (gSnow.w > 0.5) {
+        // test freeze mode: from this frame alone (no learned history, no sky-sample threshold) so the same view
+        // always gives the same brightness for screenshot comparisons
+        ref = allL / max(allN, 1) * 1.3;
+        openness = n >= 12 ? saturate(open / n * 2.5) : 1;
+    }
     return float4(openness, ref, allL / max(allN, 1), 1);
 }
 float4 PS_DebugDepth(FsOut i) : SV_Target

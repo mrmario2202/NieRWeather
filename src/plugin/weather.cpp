@@ -87,6 +87,7 @@ void WeatherSystem::UpdateDynamics(float dt) {
 }
 
 void WeatherSystem::StartEvent(EventKind kind, float durationSec) {
+    pendingAnnounce_ = true;
     kind_ = kind;
     shownKind_ = kind;
     eventLeft_ = durationSec;
@@ -174,7 +175,7 @@ WeatherOutput WeatherSystem::Update(const GameState& gs, float dt, float opennes
         zone_ = zone;
         zoneBlend_ = 0.f;
     }
-    zoneBlend_ = fminf(1.f, zoneBlend_ + dt / 12.f);
+    zoneBlend_ = frozen_ ? 1.f : fminf(1.f, zoneBlend_ + dt / 12.f);
 
     // scheduling (game time only - frozen while paused)
     if (!paused) {
@@ -209,7 +210,7 @@ WeatherOutput WeatherSystem::Update(const GameState& gs, float dt, float opennes
             }
         }
         float target = kind_ != EventKind::None ? 1.f : 0.f;
-        float step = dt / fmaxf(fadeSec_, 0.1f);
+        float step = frozen_ ? 1.f : dt / fmaxf(fadeSec_, 0.1f);
         eventLevel_ = eventLevel_ < target ? fminf(target, eventLevel_ + step) : fmaxf(target, eventLevel_ - step);
         if (eventLevel_ <= 0.f && kind_ == EventKind::None) {
             shownKind_ = EventKind::None;
@@ -228,7 +229,8 @@ WeatherOutput WeatherSystem::Update(const GameState& gs, float dt, float opennes
     out.look.rain = zoneLook.rain * precip;
     out.look.snow = zoneLook.snow * precip;
     out.look.sand = zoneLook.sand * fminf(1.f, precip * 1.5f);   // dust rides the wind, so it comes in sooner
-    if (!paused) UpdateDynamics(dt);
+    if (frozen_) { swell_ = gust_ = 1.f; veer_ = 0.f; swellV_ = gustV_ = veerV_ = 0.f; }
+    else if (!paused) UpdateDynamics(dt);
     if (shownKind_ != EventKind::None) {
         out.look.rain *= swell_; out.look.snow *= swell_; out.look.sand *= swell_;
         out.look.fogDensity *= 0.85f + 0.15f * swell_;            // heavier showers thicken the air
@@ -248,8 +250,8 @@ WeatherOutput WeatherSystem::Update(const GameState& gs, float dt, float opennes
             float wetTarget = smooth01(eventLevel_) * local.wet;
             float snowTarget = smooth01(eventLevel_) * (local.snow > 0.f ? 1.f : 0.f);
             auto& surface = surfaces_[z];
-            surface.wet = approach(surface.wet, wetTarget, dt, (wetTarget > surface.wet ? 50.f : 150.f) * quick);
-            float nextSnow = approach(surface.snow, snowTarget, dt, (snowTarget < surface.snow ? 200.f : 150.f) * quickS);
+            surface.wet = frozen_ ? wetTarget : approach(surface.wet, wetTarget, dt, (wetTarget > surface.wet ? 50.f : 150.f) * quick);
+            float nextSnow = frozen_ ? snowTarget : approach(surface.snow, snowTarget, dt, (snowTarget < surface.snow ? 200.f : 150.f) * quickS);
             // Meltwater wets the exposed ground; it then dries through the same reservoir as rain.
             surface.wet = clamp01(surface.wet + fmaxf(surface.snow - nextSnow, 0.f) * 0.8f);
             surface.snow = nextSnow;
@@ -269,6 +271,13 @@ WeatherOutput WeatherSystem::Update(const GameState& gs, float dt, float opennes
     }
     out.particleVis = pauseVis_;
     out.zone = zone;
+    if (kind_ == EventKind::None) pendingAnnounce_ = false;
+    else if (pendingAnnounce_ && !paused && !suppressed && zoneOn) {
+        pendingAnnounce_ = false;
+        out.announce = true;
+        out.announceZone = zone;
+        out.announceKind = kind_;
+    }
     out.active = level > 0.001f || out.groundWet > 0.01f;
     out.audioDuck = fmaxf(1.f - suppress_, paused ? 1.f : 0.f);
 
@@ -280,7 +289,7 @@ WeatherOutput WeatherSystem::Update(const GameState& gs, float dt, float opennes
     float boltRate = ZoneLook(lookZone, shownKind_).lightning;
     if (boltRate > 0.01f) nextFlash_ = fminf(nextFlash_, 180.f / boltRate);   // longest interval the roll below can give
     if (!std::isfinite(nextFlash_)) nextFlash_ = 10.f;
-    if (!paused && !suppressed && ((boltRate > 0.01f && zoneLook.lightning > 0.01f && level > 0.3f) || forced)) {
+    if (!paused && !suppressed && ((!frozen_ && boltRate > 0.01f && zoneLook.lightning > 0.01f && level > 0.3f) || forced)) {
         nextFlash_ -= dt;
         if (nextFlash_ <= 0.f || forced) {
             if (boltRate > 0.01f) nextFlash_ = 60.f / (boltRate * fmaxf(swell_, 0.5f)) * (0.5f + Rand01());   // busier at the peaks

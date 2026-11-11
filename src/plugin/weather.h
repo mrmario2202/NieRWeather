@@ -23,6 +23,10 @@ struct WeatherOutput {
     wxa::Weather audioType = wxa::Weather::None;
     float audioIntensity = 0, audioFade = 0;
     bool audioQuiet = false;  // intensity drift within an event (don't log)
+    // once per event, the first frame the weather can be seen (not in a menu / cutscene / loading screen)
+    bool announce = false;
+    int announceZone = 0;
+    EventKind announceKind = EventKind::None;
     float thunderDelay = -1;  // >= 0: trigger thunder after this many seconds
     float thunderDistance = 0.8f;
 };
@@ -39,6 +43,10 @@ public:
     void CyclePreviewZone();               // debug: show another zone's look here (F8)
     void SetPreviewZone(int zone) { previewZone_ = zone > 0 && zone < Zone_Count ? zone : -1; }
     void Force(EventKind kind);            // test: start this kind now with a quick fade (None = clear)
+    // test: repeatable frames for screenshot comparison - instant fades and surfaces, no swell/gust/veer, no random
+    // lightning (forced strikes still work). Particle time is pinned by the renderer.
+    void SetFrozen(bool f) { frozen_ = f; }
+    bool Frozen() const { return frozen_; }
     void ForceStrike() { forceStrike_ = true; }   // debug: lightning strike in view now (F7)
     const char* DescribeState(char* buf, size_t n) const;
 
@@ -62,7 +70,9 @@ private:
     EventKind shownKind_ = EventKind::None;  // kind whose look is shown (kept during fade-out)
     float fadeSec_ = 60;                     // current event fade time
     bool pendingForce_ = false;
-    bool testEvent_ = false;  // hotkey / ForceWeather event: wetness and snow build and clear quickly
+    bool testEvent_ = false;
+    bool frozen_ = false;
+    bool pendingAnnounce_ = false;  // hotkey / ForceWeather event: wetness and snow build and clear quickly
     float eventAge_ = 0, eventDur_ = 0;
     int stableZone_ = 0;      // zone with hysteresis (borders don't flicker as the camera swings)
     float zoneHold_ = 0;

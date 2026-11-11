@@ -12,10 +12,10 @@ foreach ($source in $c) {
     if ($LASTEXITCODE) { throw 'surface shader check C dependency failed' }
     $objs += $obj
 }
-$cpp = @('common','config','zones','game','weather','audio_out','footsteps','devtools') | ForEach-Object { Join-Path $root "src\plugin\$_.cpp" }
+$cpp = @('common','config','zones','game','weather','audio_out','footsteps','hud','devtools') | ForEach-Object { Join-Path $root "src\plugin\$_.cpp" }
 $cpp += (Join-Path $root 'src\third_party\weather_audio.cpp')
 $exe = Join-Path $out 'shader_surface_check.exe'
-& $zig c++ -target x86_64-windows-gnu -O2 -std=c++17 (Join-Path $root 'tests\shader_surface_check.cpp') @cpp @objs -lole32 -luser32 -ldxguid -o $exe
+& $zig c++ -target x86_64-windows-gnu -O2 -std=c++17 (Join-Path $root 'tests\shader_surface_check.cpp') @cpp @objs -lole32 -luser32 -lgdi32 -ldxguid -o $exe
 if ($LASTEXITCODE) { throw 'surface shader check compile failed' }
 & $exe
 if ($LASTEXITCODE) { throw 'surface shader checks failed' }

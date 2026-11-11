@@ -25,6 +25,9 @@ static const char* kDefaultIni =
     "; Splashy / crunchy footsteps on wet ground, puddles and snow (volume relative to Volume)\n"
     "WetFootsteps=0\n"
     "FootstepVolume=1.0\n"
+    "; Announce new weather with an incoming-call ring and a HUD message (volume relative to Volume)\n"
+    "Announcements=1\n"
+    "AnnouncementVolume=1.0\n"
     "; Where weather is drawn: Auto (before the HUD if possible), BeforeUI, Present (on top of everything)\n"
     "DrawMode=Auto\n"
     "; F9 = start the next weather type now (rain -> storm -> snow -> clear), F10 = clear weather\n"
@@ -138,6 +141,8 @@ void LoadConfig() {
     c.volume = GetF("General", "Volume", 0.8f, 0.f, 2.f);
     c.wetFootsteps = GetB("General", "WetFootsteps", false);
     c.footstepVolume = GetF("General", "FootstepVolume", 1.0f, 0.f, 2.f);
+    c.announcements = GetB("General", "Announcements", true);
+    c.announcementVolume = GetF("General", "AnnouncementVolume", 1.0f, 0.f, 2.f);
     std::string dm = GetStr("General", "DrawMode", "Auto");
     c.drawMode = _stricmp(dm.c_str(), "BeforeUI") == 0 ? DrawMode::BeforeUI
                : _stricmp(dm.c_str(), "Present") == 0 ? DrawMode::Present : DrawMode::Auto;

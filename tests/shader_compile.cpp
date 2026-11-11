@@ -3,6 +3,7 @@
 #include <d3dcompiler.h>
 #include <cstdio>
 #include "../src/plugin/shaders.h"
+#include "../src/plugin/hud_shader.h"
 
 int main() {
     HMODULE dc = LoadLibraryExW(L"d3dcompiler_47.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
@@ -15,6 +16,16 @@ int main() {
     for (auto& e : entries) {
         ID3DBlob *code = nullptr, *err = nullptr;
         HRESULT hr = compile(nw::kShaderSource, sizeof(nw::kShaderSource) - 1, "NieRWeather.hlsl", nullptr, nullptr, e[0], e[1],
+                             D3DCOMPILE_OPTIMIZATION_LEVEL3 | D3DCOMPILE_WARNINGS_ARE_ERRORS, 0, &code, &err);
+        printf("%-14s %s %s\n", e[0], SUCCEEDED(hr) ? "OK  " : "FAIL", err ? (const char*)err->GetBufferPointer() : "");
+        if (FAILED(hr)) ++fails;
+        if (code) code->Release();
+        if (err) err->Release();
+    }
+    const char* hud[][2] = {{"VS_Hud", "vs_5_0"}, {"PS_Hud", "ps_5_0"}};
+    for (auto& e : hud) {
+        ID3DBlob *code = nullptr, *err = nullptr;
+        HRESULT hr = compile(nw::kHudShaderSource, sizeof(nw::kHudShaderSource) - 1, "hud.hlsl", nullptr, nullptr, e[0], e[1],
                              D3DCOMPILE_OPTIMIZATION_LEVEL3 | D3DCOMPILE_WARNINGS_ARE_ERRORS, 0, &code, &err);
         printf("%-14s %s %s\n", e[0], SUCCEEDED(hr) ? "OK  " : "FAIL", err ? (const char*)err->GetBufferPointer() : "");
         if (FAILED(hr)) ++fails;
