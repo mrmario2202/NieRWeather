@@ -74,6 +74,8 @@ static const char* kDefaultIni =
     "LightningBolts=1\n"
     "; Screen-space puddle reflections; 0 keeps cheaper sky-colour reflections\n"
     "PuddleReflections=1\n"
+    "; Puddles keep reflecting lights and sky you looked at a moment ago, even once they are off screen\n"
+    "ReflectionMemory=1\n"
     "; More precise roof checks for wet/snow ground (extra GPU cost; off-screen roofs cannot be detected)\n"
     "SurfaceOcclusion=0\n"
     "; 2B (and a partner) get soaked in the rain using the game's own wetness effect, and dry off afterwards\n"
@@ -145,6 +147,7 @@ void LoadConfig() {
     c.footstepVolume = GetF("General", "FootstepVolume", 1.0f, 0.f, 2.f);
     c.announcements = GetB("General", "Announcements", true);
     c.followGameVolume = GetB("General", "FollowGameVolume", true);
+    c.reflectionMemory = GetB("Visual", "ReflectionMemory", true);
     c.announcementVolume = GetF("General", "AnnouncementVolume", 1.0f, 0.f, 2.f);
     std::string dm = GetStr("General", "DrawMode", "Auto");
     c.drawMode = _stricmp(dm.c_str(), "BeforeUI") == 0 ? DrawMode::BeforeUI

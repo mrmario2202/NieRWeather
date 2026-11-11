@@ -36,6 +36,7 @@ cbuffer Frame : register(b0)
 
 Texture2D<float4> gScene : register(t0);
 Texture2D<float>  gDepth : register(t1);
+Texture2D<float4> gEnv   : register(t3);   // remembered surroundings: upper hemisphere (paraboloid), a = how much seen
 Texture2D<float4> gRef   : register(t2);   // x openness, y brightness reference (sky luminance in the target's space)
 
 float RefLuma() { return max(gRef.Load(int3(0, 0, 0)).y, 1e-4); }
@@ -302,6 +303,42 @@ float CloudShade(float2 uv)
     float horizon = smoothstep(0.03, 0.35, d.y);   // towards the horizon the deck blurs into one grey
     return lerp(1, shade, saturate(k) * horizon);
 }
+// ---- remembered surroundings for reflections
+// Upward directions on a paraboloid: a 256 x 256 texture covers the whole sky dome. It fills in from what the camera
+// sees (only things further than 6 m: 2B and nearby props don't belong in "the surroundings") and is read when a puddle
+// reflection points somewhere off screen, so the park's lights keep shining in puddles after they leave the view.
+float3 EnvDir(float2 uv)
+{
+    float2 p = uv * 2 - 1;
+    float r2 = dot(p, p);
+    return float3(2 * p.x, 1 - r2, 2 * p.y) / (1 + r2);
+}
+float2 EnvUV(float3 d)
+{
+    d = normalize(float3(d.x, max(d.y, 0.0), d.z));
+    return d.xz / (1 + d.y) * 0.5 + 0.5;
+}
+float4 PS_EnvUpdate(FsOut i) : SV_Target
+{
+    float2 p = i.uv * 2 - 1;
+    if (dot(p, p) > 1) discard;
+    float3 d = EnvDir(i.uv);
+    float4 c = mul(float4(gCamPosTime.xyz + d * 2000.0, 1), gViewProj);
+    if (c.w <= 0) discard;
+    float2 s = float2(c.x / c.w * 0.5 + 0.5, 0.5 - c.y / c.w * 0.5);
+    if (any(s < 0.01) || any(s > 0.99)) discard;
+    float dv = RawDepthAt(s);
+    bool sky = gDepthParams.w < 0.5 || IsSky(dv);
+    float dist = ViewZ(dv);
+    if (!sky && dist < 6.0) discard;
+    // store it the way the weather makes it look (graded, fogged, overcast sky) so reflections match the scene
+    float3 col = gScene.SampleLevel(gLinear, s, 0).rgb;
+    col = lerp(col, Luma(col).xxx, gGrade.x) * gTint.rgb * gGrade.y;
+    float3 overcast = gFog.rgb * (RefLuma() / 0.62) * 0.5 * gGrade.y;
+    float fog = sky ? gGrade.z : 1 - exp(-gFog.w * dist);
+    col = lerp(col, overcast, saturate(fog));
+    return float4(col, 0.12);   // blended in over ~a dozen frames (alpha accumulates "seen")
+}
 float4 PS_Atmosphere(FsOut i) : SV_Target
 {
     int2 px = int2(i.pos.xy);
@@ -410,7 +447,10 @@ float4 PS_Atmosphere(FsOut i) : SV_Target
                     float3 R = reflect(-V, N);
                     float4 hit = 0;
                     if (gWindOff.w < 0.5) hit = TraceReflection(p, R);
-                    float3 refl = lerp(overcast * (1 + flash * 2.0), hit.rgb, hit.w);
+                    // off screen: what the camera saw earlier in that direction, else the overcast sky
+                    float4 env = gEnv.SampleLevel(gLinear, EnvUV(R), 0);
+                    float3 miss = lerp(overcast, env.rgb, saturate(env.a * 1.2));
+                    float3 refl = lerp(miss * (1 + flash * 2.0), hit.rgb, hit.w);
                     c = lerp(c, refl, saturate(fres * reflAmt * 0.9));
                 }
             }

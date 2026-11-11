@@ -55,6 +55,17 @@ of tracing screen-space reflections; `SurfaceOcclusion=1` uses more precise visi
 and snow. Surface occlusion costs extra GPU time and cannot detect off-screen roofs. Defaults are reflections on
 and precise surface occlusion off.
 
+Reflection memory (`ReflectionMemory=1`): the game only draws what is on screen, so a screen-space reflection of
+something above or behind the camera finds nothing. The mod keeps a small 256 x 256 dome of what the camera has seen
+in each direction (only things further than 6 m away, graded like the weather), filled in a little every frame and
+reset on a zone change or fast travel. Puddle reflections that leave the screen read from it instead of a flat overcast
+colour, so lights and bright sky you just looked at keep shining in the water. Directions never seen fall back to the
+overcast colour, and nearby objects reflect slightly off-position (ripples hide it).
+
+Resolution mods and scaling: the scene and depth buffers are recognised by aspect ratio (0.4x to 4x the window
+width), not by matching the window size, so internal render resolutions that differ from the window (Special K / FAR
+resolution scaling, supersampling) keep the weather drawn before the HUD.
+
 The weather sound follows the game's own volume sliders: Master x Environment for rain, wind and thunder, Master x
 Sound Effects for wet footsteps and the alert ring (`FollowGameVolume=1`; `Volume` still scales the result).
 

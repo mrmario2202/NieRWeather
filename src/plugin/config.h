@@ -35,6 +35,7 @@ struct Config {
     bool lightningFlashes = true; // storm sky illumination
     bool lightningBolts = true;   // visible lightning geometry
     bool puddleReflections = true; // screen-space reflections; off keeps inexpensive sky reflections
+    bool reflectionMemory = true;  // remember what the camera saw so off-screen lights still reflect in puddles
     bool surfaceOcclusion = false; // optional per-pixel roof checks for wet/snow ground (extra GPU cost)
     bool wetFootsteps = false;     // splashy/crunchy footstep sounds on wet ground or snow
     float footstepVolume = 1.0f;

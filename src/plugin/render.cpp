@@ -120,6 +120,15 @@ struct Renderer {
     ID3D11PixelShader* psOpen = nullptr;
     ID3D11PixelShader* psDbgDepth = nullptr;
     ID3D11PixelShader* psDbgOpen = nullptr;
+    ID3D11PixelShader* psEnv = nullptr;
+    // remembered surroundings for off-screen puddle reflections (256 x 256 paraboloid of the sky dome)
+    ID3D11Texture2D* envTex = nullptr;
+    ID3D11RenderTargetView* envRTV = nullptr;
+    ID3D11ShaderResourceView* envSRV = nullptr;
+    ID3D11BlendState* blendEnv = nullptr;
+    float envCam[3] = {0, 0, 0};
+    int envZone = -1;
+    bool envOff = false;   // test: compare reflections with / without the memory
     ID3D11Buffer* cb = nullptr;
     ID3D11BlendState* blendOff = nullptr;
     ID3D11BlendState* blendAlpha = nullptr;
@@ -243,10 +252,10 @@ static bool BuildShaders(const char* src, size_t len) {
         {"VS_Fullscreen", true, (IUnknown**)&R.vsFull}, {"VS_Particles", true, (IUnknown**)&R.vsPart},
         {"PS_Atmosphere", false, (IUnknown**)&R.psAtmos}, {"PS_Particles", false, (IUnknown**)&R.psPart},
         {"PS_Openness", false, (IUnknown**)&R.psOpen}, {"PS_DebugDepth", false, (IUnknown**)&R.psDbgDepth},
-        {"PS_DebugOpen", false, (IUnknown**)&R.psDbgOpen},
+        {"PS_DebugOpen", false, (IUnknown**)&R.psDbgOpen}, {"PS_EnvUpdate", false, (IUnknown**)&R.psEnv},
     };
     const int N = (int)(sizeof(list) / sizeof(list[0]));
-    IUnknown* made[8] = {};
+    IUnknown* made[12] = {};
     bool ok = true;
     for (int i = 0; i < N && ok; ++i) {
         ID3DBlob* b = Compile(src, len, list[i].e, list[i].vs ? "vs_5_0" : "ps_5_0");
@@ -319,6 +328,10 @@ static bool CreatePipeline() {
     bl.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
     bl.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_RED | D3D11_COLOR_WRITE_ENABLE_GREEN | D3D11_COLOR_WRITE_ENABLE_BLUE;
     R.dev->CreateBlendState(&bl, &R.blendAlpha);
+    bl.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;          // reflection memory: alpha accumulates "seen"
+    bl.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
+    bl.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+    R.dev->CreateBlendState(&bl, &R.blendEnv);
 
     D3D11_DEPTH_STENCIL_DESC ds = {};
     R.dev->CreateDepthStencilState(&ds, &R.dsOff);
@@ -353,6 +366,20 @@ static bool CreatePipeline() {
     R.dev->CreateShaderResourceView(R.openTex, nullptr, &R.openSRV);
     if (FAILED(R.dev->CreateTexture2D(&td, &zero, &R.openPrev))) return false;
     R.dev->CreateShaderResourceView(R.openPrev, nullptr, &R.openPrevSRV);
+    {   // optional: without it, off-screen reflections fall back to the overcast colour
+        D3D11_TEXTURE2D_DESC ed = td;
+        ed.Width = ed.Height = 256;
+        ed.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        if (SUCCEEDED(R.dev->CreateTexture2D(&ed, nullptr, &R.envTex)) &&
+            SUCCEEDED(R.dev->CreateRenderTargetView(R.envTex, nullptr, &R.envRTV)) &&
+            SUCCEEDED(R.dev->CreateShaderResourceView(R.envTex, nullptr, &R.envSRV))) {
+            const float clear[4] = {0, 0, 0, 0};
+            R.ctx->ClearRenderTargetView(R.envRTV, clear);
+        } else {
+            SafeRelease(R.envSRV); SafeRelease(R.envRTV); SafeRelease(R.envTex);
+            Log("render: reflection memory unavailable");
+        }
+    }
     td.Usage = D3D11_USAGE_STAGING;
     td.BindFlags = 0;
     td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
@@ -439,6 +466,16 @@ static bool EnsureSceneCopy(ID3D11Texture2D* target) {
     return true;
 }
 
+// Could this texture be the game's 3D scene (depth or colour)? Its aspect ratio matches the window and it is between
+// 0.4x and 4x the window's width: the internal render resolution can differ from the window (resolution mods such as
+// FAR, render scaling, supersampling). Square shadow maps and small effect buffers don't qualify.
+static bool SceneSized(UINT w, UINT h) {
+    if (!R.bbDesc.Width || !R.bbDesc.Height || !w || !h) return false;
+    float aspect = (float)w / h, bbAspect = (float)R.bbDesc.Width / R.bbDesc.Height;
+    float scale = (float)w / R.bbDesc.Width;
+    return fabsf(aspect / bbAspect - 1.f) < 0.03f && scale > 0.4f && scale < 4.01f;
+}
+
 static void ChooseDepth(ID3D11Resource* res) {
     if (!res) return;
     ID3D11Texture2D* tex = nullptr;
@@ -509,7 +546,7 @@ struct StateBackup {
     ID3D11VertexShader* vs = nullptr; ID3D11PixelShader* ps = nullptr; ID3D11GeometryShader* gs = nullptr;
     ID3D11HullShader* hs = nullptr; ID3D11DomainShader* dsh = nullptr;
     ID3D11Buffer* vsCB = nullptr; ID3D11Buffer* psCB = nullptr;
-    ID3D11ShaderResourceView* psSRV[3] = {}; ID3D11ShaderResourceView* vsSRV[3] = {};
+    ID3D11ShaderResourceView* psSRV[4] = {}; ID3D11ShaderResourceView* vsSRV[3] = {};
     ID3D11SamplerState* psSamp = nullptr;
 
     void Save(ID3D11DeviceContext* c) {
@@ -530,7 +567,7 @@ struct StateBackup {
         c->DSGetShader(&dsh, nullptr, nullptr);
         c->VSGetConstantBuffers(0, 1, &vsCB);
         c->PSGetConstantBuffers(0, 1, &psCB);
-        c->PSGetShaderResources(0, 3, psSRV);
+        c->PSGetShaderResources(0, 4, psSRV);
         c->VSGetShaderResources(0, 3, vsSRV);
         c->PSGetSamplers(0, 1, &psSamp);
     }
@@ -565,14 +602,14 @@ struct StateBackup {
         c->DSSetShader(dsh, nullptr, 0);
         c->VSSetConstantBuffers(0, 1, &vsCB);
         c->PSSetConstantBuffers(0, 1, &psCB);
-        c->PSSetShaderResources(0, 3, psSRV);
+        c->PSSetShaderResources(0, 4, psSRV);
         c->VSSetShaderResources(0, 3, vsSRV);
         c->PSSetSamplers(0, 1, &psSamp);
         for (auto& r : rtv) SafeRelease(r);
         for (auto& view : uav) SafeRelease(view);
         SafeRelease(dsv); SafeRelease(blend); SafeRelease(ds); SafeRelease(rs); SafeRelease(layout);
         SafeRelease(vb); SafeRelease(ib); SafeRelease(vs); SafeRelease(ps); SafeRelease(gs); SafeRelease(hs); SafeRelease(dsh);
-        SafeRelease(vsCB); SafeRelease(psCB); SafeRelease(psSRV[0]); SafeRelease(psSRV[1]); SafeRelease(psSRV[2]);
+        SafeRelease(vsCB); SafeRelease(psCB); SafeRelease(psSRV[0]); SafeRelease(psSRV[1]); SafeRelease(psSRV[2]); SafeRelease(psSRV[3]);
         SafeRelease(vsSRV[0]); SafeRelease(vsSRV[1]); SafeRelease(vsSRV[2]); SafeRelease(psSamp);
     }
 };
@@ -827,6 +864,27 @@ static void RenderWeather(ID3D11RenderTargetView* targetRTV, ID3D11Texture2D* ta
         ReadOpenness();
     }
 
+    // 1b) reflection memory: forget it after a zone change or a jump (fast travel), then fill in from this view
+    if (R.envRTV && R.psEnv && depthOk && !R.envOff && g_cfg.reflectionMemory) {
+        float dx = gs.camPos.x - R.envCam[0], dy = gs.camPos.y - R.envCam[1], dz = gs.camPos.z - R.envCam[2];
+        if (wo.zone != R.envZone || dx * dx + dy * dy + dz * dz > 50.f * 50.f) {
+            const float clear[4] = {0, 0, 0, 0};
+            R.ctx->ClearRenderTargetView(R.envRTV, clear);
+            R.envZone = wo.zone;
+        }
+        R.envCam[0] = gs.camPos.x; R.envCam[1] = gs.camPos.y; R.envCam[2] = gs.camPos.z;
+        D3D11_VIEWPORT ve = {0, 0, 256, 256, 0, 1};
+        R.ctx->RSSetViewports(1, &ve);
+        oOMSetRT(R.ctx, 1, &R.envRTV, nullptr);
+        R.ctx->OMSetBlendState(R.blendEnv, nullptr, 0xffffffff);
+        ID3D11ShaderResourceView* esrv[3] = {R.sceneSRV, R.linSRV, R.openSRV};
+        R.ctx->PSSetShaderResources(0, 3, esrv);
+        R.ctx->PSSetShader(R.psEnv, nullptr, 0);
+        oDraw(R.ctx, 3, 0);
+        R.ctx->PSSetShaderResources(0, 3, nullSRV);
+        R.ctx->OMSetBlendState(R.blendOff, nullptr, 0xffffffff);
+    }
+
     D3D11_VIEWPORT vp = {0, 0, (float)R.sceneCopyDesc.Width, (float)R.sceneCopyDesc.Height, 0, 1};
     R.ctx->RSSetViewports(1, &vp);
     oOMSetRT(R.ctx, 1, &targetRTV, nullptr);
@@ -836,8 +894,12 @@ static void RenderWeather(ID3D11RenderTargetView* targetRTV, ID3D11Texture2D* ta
 
     // 2) atmosphere
     if (wo.active) {
+        ID3D11ShaderResourceView* env = (R.envOff || !g_cfg.reflectionMemory) ? nullptr : R.envSRV;
+        R.ctx->PSSetShaderResources(3, 1, &env);
         R.ctx->PSSetShader(R.psAtmos, nullptr, 0);
         oDraw(R.ctx, 3, 0);
+        ID3D11ShaderResourceView* none = nullptr;
+        R.ctx->PSSetShaderResources(3, 1, &none);
     }
 
     // 3) particles
@@ -970,9 +1032,10 @@ static void OnBind(UINT n, ID3D11RenderTargetView* const* rtvs, ID3D11DepthStenc
         if (SUCCEEDED(rt0->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&t))) {
             D3D11_TEXTURE2D_DESC d;
             t->GetDesc(&d);
-            bool screen = d.Width == R.bbDesc.Width && d.Height == R.bbDesc.Height;
-            bool half = (d.Width == R.bbDesc.Width / 2 || d.Width == (R.bbDesc.Width + 1) / 2) &&
-                        (d.Height == R.bbDesc.Height / 2 || d.Height == (R.bbDesc.Height + 1) / 2);
+            // sizes relative to the chosen scene depth (the internal render resolution), not the window
+            UINT sw = R.depthTex ? R.depthDesc.Width : R.bbDesc.Width, sh = R.depthTex ? R.depthDesc.Height : R.bbDesc.Height;
+            bool screen = d.Width == sw && d.Height == sh;
+            bool half = (d.Width == sw / 2 || d.Width == (sw + 1) / 2) && (d.Height == sh / 2 || d.Height == (sh + 1) / 2);
             if (screen && ds && ds == R.depthTex && d.Format == DXGI_FORMAT_R32_FLOAT && d.SampleDesc.Count == 1) {
                 if (R.linCand != rt0) {
                     SafeRelease(R.linCand);
@@ -1031,7 +1094,7 @@ static void OnDraw() {
             if (SUCCEEDED(R.curDSV->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&t))) {
                 D3D11_TEXTURE2D_DESC d;
                 t->GetDesc(&d);
-                screen = d.Width == R.bbDesc.Width && d.Height == R.bbDesc.Height;
+                screen = SceneSized(d.Width, d.Height) && d.ArraySize == 1;
                 t->Release();
             }
             R.curDSV->AddRef(); // EndFrame dereferences it after this binding may have gone away
@@ -1431,6 +1494,12 @@ static void EndFrame() {
     if (R.logFramesLeft > 0) { Log("  [frame] draws=%d | PRESENT", R.logDrawsSinceBind); --R.logFramesLeft; DumpSlotCounters(R.ctx); }
     else if (g_cfg.countContextCalls && (R.openFrame % 300) == 5) DumpSlotCounters(R.ctx);
     R.logDrawsSinceBind = 0;
+}
+
+void RenderSetReflectionMemory(bool on) {
+    R.envOff = !on;
+    if (!on && R.envRTV && R.ctx) { const float clear[4] = {0, 0, 0, 0}; R.ctx->ClearRenderTargetView(R.envRTV, clear); }
+    Log("render: reflection memory %s", on ? "on" : "off (cleared)");
 }
 
 void RenderResetReference() { R.resetRef = true; Log("render: brightness reference reset"); }

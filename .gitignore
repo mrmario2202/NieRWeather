@@ -9,3 +9,4 @@ research/**/build/
 tools/venv/
 __pycache__/
 *.wav
+thirdparty/
