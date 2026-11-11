@@ -728,6 +728,7 @@ static void RenderWeather(ID3D11RenderTargetView* targetRTV, ID3D11Texture2D* ta
     f.snow[0] = clamp01(wo.snowCover * cover); f.snow[1] = wo.snowMelting ? 1.f : 0.f;
     f.windOff[0] = (float)R.windOffX; f.windOff[2] = (float)R.windOffZ;
     f.mist[0] = R.mistFloor; f.mist[1] = fmaxf(L.fogFalloff, 0.f); f.mist[2] = clamp01(L.fogEven);
+    f.mist[3] = clamp01(L.clouds * s1);
     FillFootprints(f);
     if (wo.snowMelting) f.wet[0] = fmaxf(f.wet[0], clamp01(wo.snowCover * 0.6f * cover));   // melting snow leaves the ground wet
     f.player[0] = gs.playerPos.x; f.player[1] = gs.playerPos.y; f.player[2] = gs.playerPos.z; f.player[3] = gs.playerValid ? 1.f : 0.f;

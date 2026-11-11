@@ -37,6 +37,7 @@ struct Look {
     float fogSky = 0;                     // 0..1 how much the sky turns into fog colour (overcast)
     float fogFalloff = 0;                 // 1/m - fog thins out with height above the ground (0 = even everywhere)
     float fogEven = 1;                    // 0..1 share of the fog that does not thin out with height
+    float clouds = 0;                     // 0..1 contrast of the cloud deck in the overcast sky (0 = flat grey)
     float desat = 0;                      // 0..1
     float tintR = 1, tintG = 1, tintB = 1;
     float exposure = 1;                   // multiplier

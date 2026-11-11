@@ -236,6 +236,14 @@ WeatherOutput WeatherSystem::Update(const GameState& gs, float dt, float opennes
         wetAccum_ = approach(wetAccum_, wetTarget, dt, (wetTarget > wetAccum_ ? 50.f : 150.f) * quick);
     }
     out.groundWet = wetAccum_ * suppress_;
+    // after the rain: a thin mist hangs low over the wet ground while it dries
+    float residual = clamp01(out.groundWet - level);
+    if (residual > 0.01f) {
+        float w = residual / (residual + level + 1e-3f);   // how much the mist, not the event, shapes the fog
+        out.look.fogDensity = fmaxf(out.look.fogDensity, 0.0045f * residual);
+        out.look.fogFalloff = lerpf(out.look.fogFalloff, 1.f / 5.f, w);
+        out.look.fogEven = lerpf(out.look.fogEven, 0.05f, w);
+    }
     out.particleVis = pauseVis_;
     out.zone = zone;
     out.active = level > 0.001f || out.groundWet > 0.01f;

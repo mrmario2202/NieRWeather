@@ -17,7 +17,9 @@ Purely visual: no gameplay changes.
 Weather is alive while it lasts: showers swell and ease over a minute or two (the sound follows), the wind gusts and
 slowly veers (rain slants with it), and storms flash more often at their peaks. Clouds and wind arrive before the rain
 does; at the end the rain stops first and the sky clears afterwards. Fog settles low: it is thickest near the ground and
-thins with height, so tall ruins rise out of it and the forest fills with ground mist. Thunder rolls in from the side the
+thins with height, so tall ruins rise out of it and the forest fills with ground mist. Overcast skies get a drifting
+cloud deck (heavy and dark in storms, soft in snow), and after the rain a thin mist hangs over the wet ground until it
+dries. Thunder rolls in from the side the
 lightning struck.
 
 During rain the ground gets wet: darker, faintly reflective surfaces, and puddles on flat smooth ground that grow over about a minute of rain, reflect the scene (screen-space reflections) with raindrop ripples, and dry over a few minutes after the rain ends. Raindrops splash on visible flat ground (more in heavy rain, none indoors or under visible overhead cover, not on the player character). 2B and a partner get soaked by the game's own wet-character effect while standing in the rain and dry off naturally afterwards (CharacterWetness). Measured cost of the whole weather pass: ~1.1-1.3 ms per frame at 2048x1280 (snow with footprints, heavy storm).

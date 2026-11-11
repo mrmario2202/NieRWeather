@@ -25,7 +25,8 @@ cbuffer Frame : register(b0)
     float4 gBolt1;           // x seed, y distance
     float4 gSnow;            // x snow cover, y melting
     float4 gWindOff;         // xz wind displacement integrated over time (m) - particles drift smoothly when the wind changes
-    float4 gMist;            // x ground height the mist settles on, y falloff with height (1/m, 0 = even fog), z even share
+    float4 gMist;            // x ground height the mist settles on, y falloff with height (1/m, 0 = even fog), z even share,
+                             // w cloud deck contrast (0 = flat overcast)
     float4 gPrintBounds;     // xz min / max of the live footprints
     float4 gPrintGroup[4];   // the same per group of 12 consecutive prints
     float4 gSteps[8];        // footfalls in puddles: xyz, w = seconds since (< 0 = none)
@@ -284,6 +285,23 @@ float2 FootprintMask(float3 p)
     }
     return m;
 }
+// Cloud deck for overcast skies: layered noise on a plane ~800 m up, drifting with the wind (faster than the ground
+// wind). Returns a brightness factor for the overcast colour: gaps a little brighter, dense clumps darker.
+float CloudShade(float2 uv)
+{
+    float k = gMist.w;
+    if (k <= 0.001) return 1;
+    float2 ndc = float2(uv.x * 2 - 1, 1 - uv.y * 2);
+    float3 vdir = float3((ndc.x + gProj.z) / gProj.x, (ndc.y + gProj.w) / gProj.y, -1);
+    float3 d = normalize(mul(float4(vdir, 0), gInvView).xyz);
+    if (d.y < 0.005) return 1;
+    float2 q = (d.xz / d.y * 800.0 + gCamPosTime.xz + gWindOff.xz * 4.0) / 650.0;
+    float n = ValueNoise(q) * 0.5 + ValueNoise(q * 2.03 + 5.1) * 0.25 + ValueNoise(q * 4.1 + 11.7) * 0.15 +
+              ValueNoise(q * 8.3 + 3.3) * 0.1;
+    float shade = lerp(1.2, 0.42, smoothstep(0.3, 0.72, n));
+    float horizon = smoothstep(0.03, 0.35, d.y);   // towards the horizon the deck blurs into one grey
+    return lerp(1, shade, saturate(k) * horizon);
+}
 float4 PS_Atmosphere(FsOut i) : SV_Target
 {
     int2 px = int2(i.pos.xy);
@@ -400,6 +418,7 @@ float4 PS_Atmosphere(FsOut i) : SV_Target
     else if (sky) fog = gGrade.z;
 
     float3 fogCol = overcast * (1 + flash * (sky ? 0.7 : 0.35));
+    if (sky) fogCol *= CloudShade(i.uv);
     c = lerp(c, fogCol, saturate(fog));
     c += flash * ref * (sky ? 0.15 : 0.05);
 
