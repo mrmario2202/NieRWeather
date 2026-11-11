@@ -8,7 +8,7 @@ $results = @()
 $fingerprint = (& python (Join-Path $PSScriptRoot 'source_fingerprint.py')).Trim()
 if ($LASTEXITCODE) { throw 'Could not fingerprint validation source.' }
 $failed = $false
-$checks = @('check_config','check_weather','check_devtools','check_game_state','check_render_resources','check_surface_shader','check_audio','check_audio_mix')
+$checks = @('check_config','check_weather','check_devtools','check_game_state','check_render_resources','check_surface_shader','check_audio','check_audio_mix','check_install')
 if ($IncludeDevice) { $checks += 'check_audio_recovery' }
 foreach ($check in $checks) {
     $start = Get-Date
