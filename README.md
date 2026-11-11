@@ -112,6 +112,12 @@ Manually/debug-forced weather, previews and frozen screenshot tests do not overw
 and remove `NieRWeather.state`. Invalid, damaged or incompatible checkpoints are ignored safely. A configured
 `ForceWeather` override takes precedence over restoring the checkpoint.
 
+Read-only checkpoint diagnostics: `python tools/inspect_state.py` inspects the installed checkpoint, or pass a
+path such as `python tools/inspect_state.py path/to/NieRWeather.state`. It reads at most 137 bytes, checks the
+format/checksum/field bounds, and prints JSON with event timing and per-zone surfaces. Exit code 0 means valid;
+2 means missing, unreadable or invalid. It never changes or repairs the file and needs no game, compiler, audio,
+GPU or Python packages. Run its tiny fixtures alone with `python tests/state_inspector_check.py`.
+
 Wetness and snow stay with their area. Traveling from snowy City Ruins to the Desert does not bring snow or puddles
 along; the City keeps developing or drying its own surfaces while you are away. Melting snow leaves wet ground.
 

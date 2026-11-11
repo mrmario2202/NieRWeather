@@ -13,7 +13,7 @@ if ($LASTEXITCODE) { throw 'Could not fingerprint validation source.' }
     status='running'; deviceChecks=[bool]$IncludeDevice} | ConvertTo-Json |
     Set-Content -LiteralPath (Join-Path $out 'checks-source.json') -Encoding UTF8
 $failed = $false
-$checks = @('check_config','check_weather','check_weather_persistence','check_checkpoint_worker','check_devtools','check_game_state','check_render_resources','check_surface_shader','check_audio','check_audio_mix','check_alert','check_hud_options','check_install','check_visual_framing')
+$checks = @('check_config','check_weather','check_weather_persistence','check_checkpoint_worker','check_state_inspector','check_devtools','check_game_state','check_render_resources','check_surface_shader','check_audio','check_audio_mix','check_alert','check_hud_options','check_install','check_visual_framing')
 if ($IncludeDevice) { $checks += 'check_audio_recovery' }
 foreach ($check in $checks) {
     $start = Get-Date
