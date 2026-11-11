@@ -165,6 +165,10 @@ struct Renderer {
     WeatherOutput wo{};
     double lastTime = 0;
     float frameDt = 0;   // seconds since the previous Present
+    // the game's own volume sliders (0..1), read twice a second: weather follows Master x Environment,
+    // footsteps and the alert ring follow Master x Sound Effects
+    float gameEnvGain = 1.f, gameSeGain = 1.f, gameVolPoll = 0.f;
+    float lastRaw[4] = {-1, -1, -1, -1};
     float time = 0;
     double windOffX = 0, windOffZ = 0;   // integrated wind displacement for the particles
     float mistFloor = 0;                 // world height the low mist settles on (follows the ground the player walks on)
@@ -1155,7 +1159,7 @@ static float FPuddleNoise(float x, float z) {
 // splash when landing after being airborne. Sound depends on the ground: snow, puddle or damp.
 static void UpdateFootsteps(float dt) {
     FootstepSynth* fs = Footsteps();
-    AudioSetFootstepGain(g_cfg.wetFootsteps ? g_cfg.volume * g_cfg.footstepVolume * (1.f - R.wo.audioDuck) : 0.f);
+    AudioSetFootstepGain(g_cfg.wetFootsteps ? g_cfg.volume * g_cfg.footstepVolume * R.gameSeGain * (1.f - R.wo.audioDuck) : 0.f);
     if (!fs || !g_cfg.wetFootsteps) { R.stepHave = false; return; }
     const GameState& gs = R.gs;
     if (!gs.playerValid || IsSuppressed(gs) || IsPausedUI(gs) || dt <= 0.f) { R.stepHave = false; return; }
@@ -1256,13 +1260,29 @@ static void FrameUpdate() {
     }
     R.openness = approach(R.openness, R.opennessRaw, dt, 0.6f);
     R.wo = g_weather.Update(R.gs, dt, R.openness);
+    if ((R.gameVolPoll -= dt) <= 0.f) {
+        R.gameVolPoll = 0.5f;
+        GameVolumes v;
+        if (GameReadVolumes(&v)) {
+            float raw[4] = {v.master, v.se, v.voice, v.env};
+            if (memcmp(raw, R.lastRaw, sizeof(raw)) != 0) {
+                memcpy(R.lastRaw, raw, sizeof(raw));
+                Log("game volume: master %.3f  sound effects %.3f  voice %.3f  environment %.3f", v.master, v.se, v.voice, v.env);
+            }
+            auto unit = [](float x) { return x < 0.f ? 0.f : (x > 1.f ? 1.f : x); };
+            R.gameEnvGain = g_cfg.followGameVolume ? unit(v.master) * unit(v.env) : 1.f;
+            R.gameSeGain = g_cfg.followGameVolume ? unit(v.master) * unit(v.se) : 1.f;
+        } else {
+            R.gameEnvGain = R.gameSeGain = 1.f;
+        }
+    }
     // weather alert: an incoming-call ring and a HUD panel when new weather becomes visible (not in test freeze mode,
     // so screenshot comparisons stay clean)
     if (R.wo.announce && g_cfg.announcements && !g_weather.Frozen()) {
         const wchar_t *place = nullptr, *body = nullptr;
         AlertText(R.wo.announceZone, R.wo.announceKind, &place, &body);
         HudShow(place, body);
-        AudioPlayAlert(g_cfg.volume * g_cfg.announcementVolume);
+        AudioPlayAlert(g_cfg.volume * g_cfg.announcementVolume * R.gameSeGain);
         Log("announce: %s in %s", EventKindName(R.wo.announceKind), ZoneName(R.wo.announceZone));
     }
     if (R.gs.cameraValid) {
@@ -1287,7 +1307,7 @@ static void FrameUpdate() {
             if (!R.wo.audioQuiet)
                 Log("audio -> %s intensity %.2f fade %.0fs", wxa::weatherName(R.wo.audioType), R.wo.audioIntensity, R.wo.audioFade);
         }
-        s->setMasterGain(g_cfg.volume);
+        s->setMasterGain(g_cfg.volume * R.gameEnvGain);
         s->setDuck(R.wo.audioDuck, R.wo.audioDuck > 0.5f ? 0.3f : 1.5f);
         s->setMuffle(1.f - R.openness, 1.0f);
         if (R.wo.thunderDelay >= 0.f) AudioScheduleThunder(R.wo.thunderDelay, R.wo.thunderDistance, R.wo.boltX, R.wo.boltZ);

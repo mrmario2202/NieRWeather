@@ -55,6 +55,9 @@ of tracing screen-space reflections; `SurfaceOcclusion=1` uses more precise visi
 and snow. Surface occlusion costs extra GPU time and cannot detect off-screen roofs. Defaults are reflections on
 and precise surface occlusion off.
 
+The weather sound follows the game's own volume sliders: Master x Environment for rain, wind and thunder, Master x
+Sound Effects for wet footsteps and the alert ring (`FollowGameVolume=1`; `Volume` still scales the result).
+
 Weather alerts: when new weather arrives (and you are not in a menu, cutscene or loading screen) an incoming-call ring
 plays and a small panel slides in on the left of the screen, e.g. "WEATHER ALERT / CITY RUINS - Thunderstorm
 approaching. Lightning activity confirmed." It stays about 6 seconds and waits through menus. `[General]

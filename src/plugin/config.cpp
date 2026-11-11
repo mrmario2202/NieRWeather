@@ -22,6 +22,8 @@ static const char* kDefaultIni =
     "Enabled=1\n"
     "; Weather sound volume (0.0 - 2.0)\n"
     "Volume=0.8\n"
+    "; Also follow the game's own sliders: Master x Environment for weather, Master x Sound Effects for footsteps / alerts\n"
+    "FollowGameVolume=1\n"
     "; Splashy / crunchy footsteps on wet ground, puddles and snow (volume relative to Volume)\n"
     "WetFootsteps=0\n"
     "FootstepVolume=1.0\n"
@@ -142,6 +144,7 @@ void LoadConfig() {
     c.wetFootsteps = GetB("General", "WetFootsteps", false);
     c.footstepVolume = GetF("General", "FootstepVolume", 1.0f, 0.f, 2.f);
     c.announcements = GetB("General", "Announcements", true);
+    c.followGameVolume = GetB("General", "FollowGameVolume", true);
     c.announcementVolume = GetF("General", "AnnouncementVolume", 1.0f, 0.f, 2.f);
     std::string dm = GetStr("General", "DrawMode", "Auto");
     c.drawMode = _stricmp(dm.c_str(), "BeforeUI") == 0 ? DrawMode::BeforeUI

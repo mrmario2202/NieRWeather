@@ -13,6 +13,11 @@ static const uint8_t* g_cameraGame = nullptr; // CCameraGame object
 static uint8_t* g_wetMgr = nullptr;           // CWetObjManager: CRITICAL_SECTION lock @0, init flag @0x28, local handles @0x30
 using SetWetFn = char(__fastcall*)(void* mgr, uint8_t level, int slot);
 static SetWetFn g_setWet = nullptr;
+// the game's own volume settings (target values of its Volume_* audio parameters; float globals)
+static const float* g_volMaster = nullptr;
+static const float* g_volSe = nullptr;
+static const float* g_volVoice = nullptr;
+static const float* g_volEnv = nullptr;
 constexpr size_t kCamFollowEntityOff = 0xD8;  // CCameraGame::m_pEntity (Pl0000*)
 constexpr size_t kEntityPosOff = 0x50;        // Pl0000::m_vPosition
 
@@ -89,6 +94,26 @@ bool GameInit() {
     // optional: character wetness (2B Hook patterns, verified unique in build 25901062)
     g_wetMgr = (uint8_t*)Resolve("WetObjectManager", "48 8B D9 48 8D 0D ? ? ? ? E8 ? ? ? ? 48 8D 8B", 6, 4, 0x38);
     g_setWet = (SetWetFn)Resolve("WetObjectManager::SetWet", "E8 ? ? ? ? 41 BE ? ? ? ? FF C7", 1, 4);
+
+    // optional: the game's volume sliders. The Master update and the SE / Voice / Environment update each load
+    // "current" then "target" and ease one towards the other (verified unique in build 25901062).
+    g_volMaster = (const float*)Resolve("Volume Master", "0F 29 74 24 30 E8 ? ? ? ? F3 0F 10 05 ? ? ? ? F3 0F 10 35 ? ? ? ? 0F 2E C6 74 32", 22, 4, 4);
+    {
+        const char* seFn = "40 53 48 83 EC 40 F3 0F 10 05 ? ? ? ? 0F 29 74 24 30 F3 0F 10 35 ? ? ? ? 0F 2E C6 74 32";
+        g_volSe = (const float*)Resolve("Volume SE", seFn, 23, 4, 4);
+        // Voice and Environment follow in the same function; each block starts with movss xmm6, [target]
+        auto hits = FindAll(seFn);
+        static const uint8_t kLoad6[4] = {0xF3, 0x0F, 0x10, 0x35};
+        auto at = [&](int off) -> const float* {
+            if (hits.size() != 1 || memcmp(hits[0] + off - 4, kLoad6, 4) != 0) return nullptr;
+            int32_t disp; memcpy(&disp, hits[0] + off, 4);
+            uintptr_t a = (uintptr_t)hits[0] + off + 4 + (intptr_t)disp, b = (uintptr_t)g_base;
+            return (a >= b && a - b <= g_size - 4) ? (const float*)a : nullptr;
+        };
+        g_volVoice = at(86);
+        g_volEnv = at(157);
+        Log("signature Volume Voice/Environment %s", g_volVoice && g_volEnv ? "OK" : "not found");
+    }
 
     bool ok = g_sta && g_roomSlots && g_cameraGame && g_worldLoaded;
     Log(ok ? "game signatures OK" : "game signatures FAILED - weather disabled (unsupported game build?)");
@@ -192,6 +217,17 @@ bool GameTeleport(float x, float y, float z) {
     float p[3] = {x, y, z};
     SIZE_T done = 0;
     return ent && WriteProcessMemory(GetCurrentProcess(), ent + kEntityPosOff, p, sizeof(p), &done) && done == sizeof(p);
+}
+
+bool GameReadVolumes(GameVolumes* v) {
+    *v = GameVolumes{};
+    if (!g_volMaster || !g_volSe || !g_volVoice || !g_volEnv) return false;
+    float m, s, vo, e;
+    if (!SafeRead(g_volMaster, &m, 4) || !SafeRead(g_volSe, &s, 4) || !SafeRead(g_volVoice, &vo, 4) || !SafeRead(g_volEnv, &e, 4))
+        return false;
+    if (!std::isfinite(m + s + vo + e)) return false;
+    v->master = m; v->se = s; v->voice = vo; v->env = e; v->valid = true;
+    return true;
 }
 
 bool GameWetAvailable() { return g_wetMgr && g_setWet; }

@@ -39,6 +39,7 @@ struct Config {
     bool wetFootsteps = false;     // splashy/crunchy footstep sounds on wet ground or snow
     float footstepVolume = 1.0f;
     bool announcements = true;     // ring + HUD message when weather starts
+    bool followGameVolume = true;  // scale by the game's Master x Environment (weather) / Sound Effects (steps, ring)
     float announcementVolume = 1.0f;
     bool characterWetness = true; // soak 2B/partner in rain via the game's wet system
 

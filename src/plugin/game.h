@@ -42,6 +42,9 @@ struct GameState {
 
 bool GameInit();                 // scan signatures; returns false if the game build is unsupported
 bool GameReadState(GameState* out);
+// The game's volume sliders as it stores them (raw values; scale checked at runtime). false if not found.
+struct GameVolumes { float master = 1, se = 1, voice = 1, env = 1; bool valid = false; };
+bool GameReadVolumes(GameVolumes* v);
 bool GameTeleport(float x, float y, float z);   // test tool: moves the followed character
 
 // Character wetness through the game's own WetObjectManager (the system used when wading in water).
