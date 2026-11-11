@@ -66,8 +66,9 @@ disables both scene-reflection paths and the memory update pass, keeping the sky
 
 Resolution mods and scaling: the scene and depth buffers are recognised by aspect ratio (0.4x to 4x the window
 width), not by matching the window size. Windowless tests cover half- and double-resolution recognition and actual
-half-resolution depth selection. Full Special K / FAR compatibility is unverified: the initial Special K run timed
-out while loading. ReShade reached scene injection, but the visual comparison reported differences requiring review.
+half-resolution depth selection. Special K / FAR compatibility remains unverified: both tested loader arrangements
+stalled at startup. ReShade passed matched-camera clear/drizzle comparisons and a scene/depth/audio smoke check
+with the existing configuration; this does not cover arbitrary effect chains, resolutions or every weather type.
 
 The weather sound follows the game's own volume sliders: Master x Environment for rain, wind and thunder, Master x
 Sound Effects for wet footsteps and the alert ring (`FollowGameVolume=1`; `Volume` still scales the result).
@@ -117,6 +118,10 @@ Hotkeys (`Hotkeys=1`; ignored while Alt, Ctrl or Shift is held, so overlay short
   and for the whole frame come from `-Calibrate` (three captures in a row measure the game's own idle animation / HUD
   noise; the HUD corners are masked). It writes one report image (baseline | current | difference) for changed views.
   `-Update` stores new baselines; `-ViewsFile tests\visual\views_detect.json` is a self-test that must fail.
+  Each paired capture also writes camera-position/view/projection sidecars. Baselines and calibration must match
+  within 0.5 m, 3 degrees of orientation and 1 degree of FOV. Missing metadata or different framing reports
+  `incomparable` with a failing exit code instead of classifying the pixels. Older baselines require `-Update`
+  and `-Calibrate` with the current DLL. This avoids mistaking a different camera view for a rendering regression.
 - **Test tools (development):** the mod reads commands from `NieRWeather.cmd` next to the DLL (list in
   `src/plugin/devtools.h`): force weather, preview zones, in-game screenshots (`shot`, saved under `shots\`), a virtual
   XInput controller (`pad` / `move` / `cam` / `approach`), teleport, and checked macros that drive the game's own menus.

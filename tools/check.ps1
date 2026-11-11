@@ -7,8 +7,13 @@ New-Item -ItemType Directory -Force $out | Out-Null
 $results = @()
 $fingerprint = (& python (Join-Path $PSScriptRoot 'source_fingerprint.py')).Trim()
 if ($LASTEXITCODE) { throw 'Could not fingerprint validation source.' }
+# Invalidate prior green evidence before invoking anything that can fail or be interrupted.
+# Packaging must never accept an older receipt after an aborted run of the same source.
+[ordered]@{passed=$false; sourceFingerprint=$fingerprint; checkedAt=(Get-Date).ToUniversalTime().ToString('o');
+    status='running'; deviceChecks=[bool]$IncludeDevice} | ConvertTo-Json |
+    Set-Content -LiteralPath (Join-Path $out 'checks-source.json') -Encoding UTF8
 $failed = $false
-$checks = @('check_config','check_weather','check_devtools','check_game_state','check_render_resources','check_surface_shader','check_audio','check_audio_mix','check_alert','check_install')
+$checks = @('check_config','check_weather','check_devtools','check_game_state','check_render_resources','check_surface_shader','check_audio','check_audio_mix','check_alert','check_install','check_visual_framing')
 if ($IncludeDevice) { $checks += 'check_audio_recovery' }
 foreach ($check in $checks) {
     $start = Get-Date
@@ -19,8 +24,13 @@ foreach ($check in $checks) {
     if ($code) { $failed = $true; Write-Output $output }
 }
 $start = Get-Date
-$senderOutput = & python (Join-Path $root 'tests\command_sender_check.py') 2>&1 | Out-String
-$code = $LASTEXITCODE
+try {
+    # Windows PowerShell treats native stderr as an exception under Stop. Collect the
+    # traceback and exit status so a failing fixture still produces a failed report.
+    $ErrorActionPreference = 'Continue'
+    $senderOutput = & python (Join-Path $root 'tests\command_sender_check.py') 2>&1 | Out-String
+    $code = $LASTEXITCODE
+} finally { $ErrorActionPreference = 'Stop' }
 $senderOutput | Set-Content -LiteralPath (Join-Path $out 'check_sender.log') -Encoding UTF8
 $results += [pscustomobject]@{ check='check_sender'; passed=($code -eq 0); seconds=[math]::Round(((Get-Date)-$start).TotalSeconds,2) }
 if ($code) { $failed=$true; Write-Output $senderOutput }
