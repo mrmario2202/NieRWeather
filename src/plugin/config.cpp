@@ -95,7 +95,7 @@ static std::string GetStr(const char* sec, const char* key, const char* def) {
 }
 static float GetF(const char* sec, const char* key, float def, float lo, float hi) {
     std::string s = GetStr(sec, key, "");
-    if (s.empty()) return def;
+    if (s.empty()) return def < lo ? lo : (def > hi ? hi : def);   // e.g. MaxDurationMinutes below a raised minimum
     char* end = nullptr;
     float v = strtof(s.c_str(), &end);
     if (end == s.c_str() || !std::isfinite(v)) {

@@ -37,6 +37,8 @@ public:
     void ForceNext();
     void ForceClear();
     void CyclePreviewZone();               // debug: show another zone's look here (F8)
+    void SetPreviewZone(int zone) { previewZone_ = zone > 0 && zone < Zone_Count ? zone : -1; }
+    void Force(EventKind kind);            // test: start this kind now with a quick fade (None = clear)
     void ForceStrike() { forceStrike_ = true; }   // debug: lightning strike in view now (F7)
     const char* DescribeState(char* buf, size_t n) const;
 

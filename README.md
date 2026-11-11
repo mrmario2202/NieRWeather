@@ -74,6 +74,12 @@ Hotkeys (`Hotkeys=1`; ignored while Alt, Ctrl or Shift is held, so overlay short
 - **Footprints:** while the followed character is grounded on snow cover, a print is placed every stride (left/right
   alternating, stride length from speed). The last 48 go to the shader in four spatial groups; each is a boot-sized
   hollow with a scuffed ring that fades as fresh snow fills it.
+- **Test tools (development):** the mod reads commands from `NieRWeather.cmd` next to the DLL (list in
+  `src/plugin/devtools.h`): force weather, preview zones, in-game screenshots (`shot`, saved under `shots\`), a virtual
+  XInput controller (`pad` / `move` / `cam` / `approach`), teleport, and checked macros that drive the game's own menus.
+  `tools/boot.ps1` starts the game and loads save slot 1 without any keyboard input; `tools/nwcmd.ps1` sends commands
+  and prints the results; `tools/travel.ps1 "Desert: Camp"` fast travels through the access point menu (arrival
+  positions in `tools/access_points.json`). The virtual controller only appears once a pad command has been used.
 - **Shader hot reload (development):** `tools/push_hlsl.py` writes the HLSL from `shaders.h` to `NieRWeather.hlsl`
   next to the DLL; the running game recompiles it within a second (`--remove` returns to the built-in shaders).
 

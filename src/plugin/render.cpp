@@ -3,6 +3,7 @@
 #include "audio_out.h"
 #include "footsteps.h"
 #include "config.h"
+#include "devtools.h"
 #include "game.h"
 #include "shaders.h"
 #include "weather.h"
@@ -145,6 +146,8 @@ struct Renderer {
     bool injectedThisFrame = false;
     bool sceneBoundThisFrame = false;   // the HDR scene target was bound with the scene depth this frame
     bool autoFallback = false;          // Present mode chosen automatically (switches back if the scene shows up)
+    int noLinFrames = 0;                // scene frames without a linear depth target
+    int cfgDebugView = 0;               // DebugView from the ini (F11 changes stay until the ini value changes)
     int framesInWorld = 0, beforeUIFrames = 0;
     bool usePresentMode = false;
 
@@ -625,8 +628,10 @@ static void UpdateFootprints(float dt) {
     const GameState& gs = R.gs;
     if (IsPausedUI(gs) || dt <= 0.f) return;
     R.printClock += dt;
+    float cover = 0.25f + 0.75f * R.openness;
     bool snow = R.wo.snowCover >= 0.15f && !R.wo.snowMelting;
-    float puddleLvl = clamp01(R.wo.groundWet * 1.4f * (0.25f + 0.75f * R.openness));   // as the shader's puddle level
+    // as the shader: puddle level, and no puddles at all while any snow shows (melting slush included)
+    float puddleLvl = R.wo.snowCover * cover > 0.02f ? 0.f : clamp01(R.wo.groundWet * 1.4f * cover);
     if (!gs.playerValid || IsSuppressed(gs) || (!snow && puddleLvl < 0.02f)) { R.fpHave = false; return; }
     float3 p = gs.playerPos;
     if (!R.fpHave) { R.fpPrev = p; R.fpHave = true; R.fpAcc = 0.f; R.fpVy = 0.f; R.fpAir = 0.f; return; }
@@ -690,7 +695,10 @@ static void RenderWeather(ID3D11RenderTargetView* targetRTV, ID3D11Texture2D* ta
     const WeatherOutput& wo = R.wo;
     if (!wo.active && R.debugView == 0) return;
     if (!R.gs.cameraValid) return;
-    if (targetTex == R.sceneTex && !R.linSRV) return;   // linear depth not found yet (e.g. right after a resize)
+    // linear depth not found yet (e.g. right after a resize): skip a few frames rather than fog the whole screen;
+    // if it never turns up, draw without it (light haze, no depth occlusion)
+    if (targetTex == R.sceneTex && !R.linSRV && ++R.noLinFrames < 300) return;
+    if (R.linSRV) R.noLinFrames = 0;
     if (!EnsureSceneCopy(targetTex)) return;
 
     t_inOurCode = true;
@@ -1194,7 +1202,7 @@ static void FrameUpdate() {
     if (hlslPoll > 1.f && R.cb) {
         hlslPoll = 0;
         LoadShaderOverride(false);
-        if (ReloadConfigIfChanged()) R.debugView = g_cfg.debugView;
+        if (ReloadConfigIfChanged() && g_cfg.debugView != R.cfgDebugView) R.debugView = R.cfgDebugView = g_cfg.debugView;
     }
     R.openness = approach(R.openness, R.opennessRaw, dt, 0.6f);
     R.wo = g_weather.Update(R.gs, dt, R.openness);
@@ -1227,6 +1235,7 @@ static void FrameUpdate() {
     }
     UpdateFootsteps(dt);
     UpdateFootprints(dt);
+    DevTick(dt);
 
     // characters get soaked through the game's own wetness system while standing in the rain
     if (g_cfg.characterWetness && GameWetAvailable()) {
@@ -1338,6 +1347,52 @@ static void EndFrame() {
     R.logDrawsSinceBind = 0;
 }
 
+void RenderSetDebugView(int v) { R.debugView = v < 0 || v > 2 ? 0 : v; Log("debug view %d", R.debugView); }
+
+// Test tool: the finished frame (HUD included) as a 24-bit BMP. Stalls for one readback; only on request.
+static void CaptureBackbuffer(const std::wstring& path) {
+    if (!R.backbuffer || R.bbDesc.SampleDesc.Count != 1) { Log("shot: no single-sample backbuffer"); return; }
+    D3D11_TEXTURE2D_DESC d = R.bbDesc;
+    d.Usage = D3D11_USAGE_STAGING; d.BindFlags = 0; d.CPUAccessFlags = D3D11_CPU_ACCESS_READ; d.MiscFlags = 0;
+    d.MipLevels = d.ArraySize = 1;
+    ID3D11Texture2D* st = nullptr;
+    if (FAILED(R.dev->CreateTexture2D(&d, nullptr, &st))) { Log("shot: staging texture failed"); return; }
+    R.ctx->CopyResource(st, R.backbuffer);
+    D3D11_MAPPED_SUBRESOURCE m;
+    if (FAILED(R.ctx->Map(st, 0, D3D11_MAP_READ, 0, &m))) { st->Release(); Log("shot: map failed"); return; }
+    UINT w = d.Width, h = d.Height, rowBytes = (w * 3 + 3) & ~3u;
+    std::string img(rowBytes * h, '\0');
+    DXGI_FORMAT f = d.Format;
+    for (UINT y = 0; y < h; ++y) {
+        const uint32_t* src = (const uint32_t*)((const uint8_t*)m.pData + (size_t)y * m.RowPitch);
+        uint8_t* dst = (uint8_t*)&img[(size_t)(h - 1 - y) * rowBytes];   // BMP rows go bottom-up
+        for (UINT x = 0; x < w; ++x) {
+            uint32_t v = src[x];
+            uint8_t r, g, b;
+            if (f == DXGI_FORMAT_R10G10B10A2_UNORM || f == DXGI_FORMAT_R10G10B10A2_TYPELESS) {
+                r = (uint8_t)((v & 0x3FF) >> 2); g = (uint8_t)(((v >> 10) & 0x3FF) >> 2); b = (uint8_t)(((v >> 20) & 0x3FF) >> 2);
+            } else if (f == DXGI_FORMAT_B8G8R8A8_UNORM || f == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB || f == DXGI_FORMAT_B8G8R8A8_TYPELESS) {
+                b = (uint8_t)v; g = (uint8_t)(v >> 8); r = (uint8_t)(v >> 16);
+            } else {   // R8G8B8A8 family
+                r = (uint8_t)v; g = (uint8_t)(v >> 8); b = (uint8_t)(v >> 16);
+            }
+            dst[x * 3] = b; dst[x * 3 + 1] = g; dst[x * 3 + 2] = r;
+        }
+    }
+    R.ctx->Unmap(st, 0);
+    st->Release();
+    FILE* out = _wfopen(path.c_str(), L"wb");
+    if (!out) { Log("shot: cannot write %ls", path.c_str()); return; }
+    uint8_t hd[54] = {'B', 'M'};
+    auto put32 = [&](int o, uint32_t v) { hd[o] = (uint8_t)v; hd[o + 1] = (uint8_t)(v >> 8); hd[o + 2] = (uint8_t)(v >> 16); hd[o + 3] = (uint8_t)(v >> 24); };
+    put32(2, 54 + (uint32_t)img.size()); put32(10, 54); put32(14, 40); put32(18, w); put32(22, h);
+    hd[26] = 1; hd[28] = 24; put32(34, (uint32_t)img.size());
+    fwrite(hd, 1, 54, out);
+    fwrite(img.data(), 1, img.size(), out);
+    fclose(out);
+    Log("shot: %ls (%ux%u)", path.c_str(), w, h);
+}
+
 static void OnPresent(IDXGISwapChain* sc) {
     if (!R.presentSeen) {
         R.presentSeen = true;
@@ -1352,11 +1407,14 @@ static void OnPresent(IDXGISwapChain* sc) {
         if (g_cfg.countContextCalls) { LogContextInterfaces(R.ctx); InstallSlotCounters(*(void***)R.ctx, 7, 114); }
         if (g_cfg.drawMode == DrawMode::Present) R.usePresentMode = true;
         if (g_cfg.debugView) R.debugView = g_cfg.debugView;
+        R.cfgDebugView = g_cfg.debugView;
     }
     if (sc != R.swap) return;  // secondary swapchains (e.g. overlays)
     EnsureBackbuffer();
     FrameUpdate();
     if (!R.injectedThisFrame && R.usePresentMode) RenderWeather(R.bbRTV, R.backbuffer);
+    std::wstring shot;
+    if (DevTakeShot(&shot)) CaptureBackbuffer(shot);
     EndFrame();
 }
 

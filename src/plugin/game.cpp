@@ -177,6 +177,14 @@ static void ReadCamera(GameState* s) {
     }
 }
 
+bool GameTeleport(float x, float y, float z) {
+    if (!g_cameraGame) return false;
+    uint8_t* ent = *(uint8_t* const*)(g_cameraGame + kCamFollowEntityOff);
+    float p[3] = {x, y, z};
+    SIZE_T done = 0;
+    return ent && WriteProcessMemory(GetCurrentProcess(), ent + kEntityPosOff, p, sizeof(p), &done) && done == sizeof(p);
+}
+
 bool GameWetAvailable() { return g_wetMgr && g_setWet; }
 
 bool GameWetLocalCharacters(uint8_t level) {

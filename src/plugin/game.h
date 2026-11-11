@@ -42,6 +42,7 @@ struct GameState {
 
 bool GameInit();                 // scan signatures; returns false if the game build is unsupported
 bool GameReadState(GameState* out);
+bool GameTeleport(float x, float y, float z);   // test tool: moves the followed character
 
 // Character wetness through the game's own WetObjectManager (the system used when wading in water).
 // level: 0..3 (the game uses 2-3 for water; 3 = soaked). Wets the local player slots (player + partner).

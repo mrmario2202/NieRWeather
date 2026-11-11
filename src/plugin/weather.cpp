@@ -109,6 +109,13 @@ void WeatherSystem::ForceNext() {
     else ForceClear();
 }
 
+void WeatherSystem::Force(EventKind kind) {
+    if (kind == EventKind::None) { ForceClear(); return; }
+    testEvent_ = true;
+    fadeSec_ = 4.f;
+    StartEvent(kind, 30 * 60.f);
+}
+
 void WeatherSystem::ForceClear() {
     if (kind_ != EventKind::None) Log("weather: event cleared (hotkey)");
     testEvent_ = true;

@@ -3,6 +3,7 @@
 #include "audio_out.h"
 #include "common.h"
 #include "config.h"
+#include "devtools.h"
 #include "game.h"
 #include "render.h"
 #include "weather.h"
@@ -49,6 +50,7 @@ static DWORD WINAPI InitThread(LPVOID) {
     Sleep(6000);
     if (!AudioInit()) Log("audio unavailable - continuing without sound");
     if (!RenderInstallHooks()) { Log("render hooks failed - weather disabled"); return 0; }
+    DevInstallInputHook();
     Log("init complete");
     return 0;
 }
