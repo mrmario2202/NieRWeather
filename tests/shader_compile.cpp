@@ -11,7 +11,7 @@ int main() {
     if (!compile) { printf("no d3dcompiler\n"); return 2; }
     const char* entries[][2] = {{"VS_Fullscreen", "vs_5_0"}, {"VS_Particles", "vs_5_0"}, {"PS_Atmosphere", "ps_5_0"},
                                 {"PS_Particles", "ps_5_0"}, {"PS_Openness", "ps_5_0"}, {"PS_DebugDepth", "ps_5_0"},
-                                {"PS_DebugOpen", "ps_5_0"}, {"PS_EnvUpdate", "ps_5_0"}};
+                                {"PS_DebugOpen", "ps_5_0"}, {"PS_EnvUpdate", "ps_5_0"}, {"PS_EnvFade", "ps_5_0"}};
     int fails = 0;
     for (auto& e : entries) {
         ID3DBlob *code = nullptr, *err = nullptr;

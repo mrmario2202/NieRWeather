@@ -324,8 +324,10 @@ float3 ReflectionFallback(float3 direction, float3 overcast)
     float4 env = gEnv.SampleLevel(gLinear, EnvUV(direction), 0);
     // The update blend stores premultiplied colour and accumulated coverage.
     // Recover colour before using coverage as confidence, rather than darkening it twice.
-    return lerp(overcast, env.rgb / max(env.a, 1e-4), saturate(env.a * 1.2));
+    return lerp(overcast, env.rgb / max(env.a, 1e-4), saturate(env.a));
 }
+// Constant output: the fade blend state multiplies all destination channels by retention.
+float4 PS_EnvFade(FsOut i) : SV_Target { return 0; }
 float4 PS_EnvUpdate(FsOut i) : SV_Target
 {
     float2 p = i.uv * 2 - 1;

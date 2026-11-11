@@ -121,12 +121,18 @@ struct Renderer {
     ID3D11PixelShader* psDbgDepth = nullptr;
     ID3D11PixelShader* psDbgOpen = nullptr;
     ID3D11PixelShader* psEnv = nullptr;
+    ID3D11PixelShader* psEnvFade = nullptr;
     // remembered surroundings for off-screen puddle reflections (256 x 256 paraboloid of the sky dome)
     ID3D11Texture2D* envTex = nullptr;
     ID3D11RenderTargetView* envRTV = nullptr;
     ID3D11ShaderResourceView* envSRV = nullptr;
     ID3D11BlendState* blendEnv = nullptr;
-    float envCam[3] = {0, 0, 0};
+    ID3D11BlendState* blendEnvFade = nullptr;
+    float envCam[3] = {0, 0, 0}; // fixed origin of remembered surroundings
+    float envPrevCam[3] = {0, 0, 0};
+    double envLastUpdate = 0;
+    float envFadeAge = 0;
+    bool envWasActive = false;
     int envZone = -1;
     bool envOff = false;   // test: compare reflections with / without the memory
     ID3D11Buffer* cb = nullptr;
@@ -209,6 +215,7 @@ struct Renderer {
 } R;
 
 static void ReleaseSizeDependent() {
+    R.envWasActive = false; // the next view may use a different resolution/brightness reference
     SafeRelease(R.bbRTV);
     SafeRelease(R.backbuffer);
     SafeRelease(R.sceneSRV);
@@ -253,6 +260,7 @@ static bool BuildShaders(const char* src, size_t len) {
         {"PS_Atmosphere", false, (IUnknown**)&R.psAtmos}, {"PS_Particles", false, (IUnknown**)&R.psPart},
         {"PS_Openness", false, (IUnknown**)&R.psOpen}, {"PS_DebugDepth", false, (IUnknown**)&R.psDbgDepth},
         {"PS_DebugOpen", false, (IUnknown**)&R.psDbgOpen}, {"PS_EnvUpdate", false, (IUnknown**)&R.psEnv},
+        {"PS_EnvFade", false, (IUnknown**)&R.psEnvFade},
     };
     const int N = (int)(sizeof(list) / sizeof(list[0]));
     IUnknown* made[12] = {};
@@ -332,6 +340,9 @@ static bool CreatePipeline() {
     bl.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
     bl.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
     R.dev->CreateBlendState(&bl, &R.blendEnv);
+    bl.RenderTarget[0].SrcBlend = bl.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ZERO;
+    bl.RenderTarget[0].DestBlend = bl.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_BLEND_FACTOR;
+    R.dev->CreateBlendState(&bl, &R.blendEnvFade);
 
     D3D11_DEPTH_STENCIL_DESC ds = {};
     R.dev->CreateDepthStencilState(&ds, &R.dsOff);
@@ -474,6 +485,39 @@ static bool SceneSized(UINT w, UINT h) {
     float aspect = (float)w / h, bbAspect = (float)R.bbDesc.Width / R.bbDesc.Height;
     float scale = (float)w / R.bbDesc.Width;
     return fabsf(aspect / bbAspect - 1.f) < 0.03f && scale > 0.4f && scale < 4.01f;
+}
+
+// A cache belongs to a place, not to the previous frame's position. Slow travel
+// must invalidate it too; separate jump detection covers jumps across that origin.
+static bool TrackReflectionHistory(float3 camera, int zone, double now, float* elapsed) {
+    bool valid = std::isfinite(camera.x) && std::isfinite(camera.y) && std::isfinite(camera.z) && std::isfinite(now);
+    *elapsed = 0;
+    if (!valid) { R.envWasActive = false; return true; }
+    const float current[3] = {camera.x, camera.y, camera.z};
+    float distance = 0, jump = 0;
+    for (int i=0; i<3; ++i) {
+        float d = current[i] - R.envCam[i], j = current[i] - R.envPrevCam[i];
+        distance += d*d; jump += j*j;
+    }
+    double gap = now - R.envLastUpdate;
+    bool reset = !R.envWasActive || zone != R.envZone || distance > 30.f*30.f || jump > 50.f*50.f || gap < 0 || gap > 60;
+    if (reset) {
+        for (int i=0; i<3; ++i) R.envCam[i] = current[i];
+        R.envFadeAge = 0;
+    } else *elapsed = (float)gap;
+    for (int i=0; i<3; ++i) R.envPrevCam[i] = current[i];
+    R.envZone = zone; R.envLastUpdate = now; R.envWasActive = true;
+    return reset;
+}
+
+// Decay premultiplied RGB and coverage together so confidence fades without
+// changing the remembered colour. A half-second cadence avoids per-frame FP16 rounding drift.
+static void DrawReflectionDecay(float seconds) {
+    float retention = exp2f(-seconds / 20.f);
+    float factor[4] = {retention,retention,retention,retention};
+    R.ctx->OMSetBlendState(R.blendEnvFade, factor, 0xffffffff);
+    R.ctx->PSSetShader(R.psEnvFade, nullptr, 0);
+    oDraw(R.ctx, 3, 0);
 }
 
 static void ChooseDepth(ID3D11Resource* res) {
@@ -864,18 +908,18 @@ static void RenderWeather(ID3D11RenderTargetView* targetRTV, ID3D11Texture2D* ta
         ReadOpenness();
     }
 
-    // 1b) reflection memory: forget it after a zone change or a jump (fast travel), then fill in from this view
-    if (R.envRTV && R.blendEnv && R.psEnv && depthOk && !R.envOff && g_cfg.reflectionMemory && g_cfg.puddleReflections) {
-        float dx = gs.camPos.x - R.envCam[0], dy = gs.camPos.y - R.envCam[1], dz = gs.camPos.z - R.envCam[2];
-        if (wo.zone != R.envZone || dx * dx + dy * dy + dz * dz > 50.f * 50.f) {
+    // 1b) reflection memory: keep it local, forget stale lighting gradually, then refresh visible directions.
+    if (R.envRTV && R.blendEnv && R.blendEnvFade && R.psEnv && R.psEnvFade && depthOk && !R.envOff && g_cfg.reflectionMemory && g_cfg.puddleReflections) {
+        float elapsed = 0;
+        if (TrackReflectionHistory(gs.camPos, wo.zone, NowSeconds(), &elapsed)) {
             const float clear[4] = {0, 0, 0, 0};
             R.ctx->ClearRenderTargetView(R.envRTV, clear);
-            R.envZone = wo.zone;
         }
-        R.envCam[0] = gs.camPos.x; R.envCam[1] = gs.camPos.y; R.envCam[2] = gs.camPos.z;
+        if (!g_weather.Frozen()) R.envFadeAge += elapsed;
         D3D11_VIEWPORT ve = {0, 0, 256, 256, 0, 1};
         R.ctx->RSSetViewports(1, &ve);
         oOMSetRT(R.ctx, 1, &R.envRTV, nullptr);
+        if (R.envFadeAge >= 0.5f) { DrawReflectionDecay(R.envFadeAge); R.envFadeAge = 0; }
         R.ctx->OMSetBlendState(R.blendEnv, nullptr, 0xffffffff);
         ID3D11ShaderResourceView* esrv[3] = {R.sceneSRV, R.linSRV, R.openSRV};
         R.ctx->PSSetShaderResources(0, 3, esrv);
@@ -883,7 +927,7 @@ static void RenderWeather(ID3D11RenderTargetView* targetRTV, ID3D11Texture2D* ta
         oDraw(R.ctx, 3, 0);
         R.ctx->PSSetShaderResources(0, 3, nullSRV);
         R.ctx->OMSetBlendState(R.blendOff, nullptr, 0xffffffff);
-    }
+    } else R.envWasActive = false;
 
     D3D11_VIEWPORT vp = {0, 0, (float)R.sceneCopyDesc.Width, (float)R.sceneCopyDesc.Height, 0, 1};
     R.ctx->RSSetViewports(1, &vp);

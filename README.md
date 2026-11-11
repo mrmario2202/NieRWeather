@@ -58,7 +58,9 @@ and precise surface occlusion off.
 Reflection memory (`ReflectionMemory=1`): the game only draws what is on screen, so a screen-space reflection of
 something above or behind the camera finds nothing. The mod keeps a small 256 x 256 dome of what the camera has seen
 in each direction (only things further than 6 m away, graded like the weather), filled in a little every frame and
-reset on a zone change or fast travel. Puddle reflections that leave the screen read from it instead of a flat overcast
+reset on a zone change, fast travel, or moving more than 30 m from the cache's origin. Unrefreshed directions lose
+confidence with an approximately 20-second half-life, returning toward the current sky colour. Re-enabling memory,
+resizing, or returning after more than a minute without updates starts fresh. Puddle reflections that leave the screen read from it instead of a flat overcast
 colour, so lights and bright sky you just looked at keep shining in the water. Directions never seen fall back to the
 overcast colour, and nearby objects reflect slightly off-position (ripples hide it).
 `ReflectionMemory=0` disables this memory while retaining screen-space reflections. `PuddleReflections=0`
@@ -162,7 +164,7 @@ Third-party: MinHook (BSD-2), see `src/third_party/minhook/LICENSE.txt`.
 `tools/install.ps1` rebuilds and installs only while the game is closed, keeps a rollback DLL/settings copy, preserves
 the existing INI and verifies its hash. The installation receipt is `build/install-receipt.json`.
 `tools/check.ps1 [-IncludeDevice]` runs one bounded validation pass and saves reports under `build/`.
-`tools/package.ps1` requires a clean committed checkout, rebuilds it and creates `dist/NieRWeather-0.3.0.zip` with
+`tools/package.ps1` requires a clean committed checkout, rebuilds it and creates `dist/NieRWeather-0.3.1.zip` with
 a source commit/DLL hash manifest. A passing validation fingerprint must match the current source/tests/tools;
 stale results are refused. Packages contain no personal settings, logs or saves.
 

@@ -20,6 +20,20 @@ int main() {
     check(SUCCEEDED(create(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0,
         D3D11_SDK_VERSION, &R.dev, &level, &R.ctx)), "create windowless WARP device");
     g_cfg.logFrameStructure = false;
+    float elapsed = -1;
+    check(TrackReflectionHistory({0,0,0},Zone_CityRuins,100,&elapsed) && elapsed==0, "first reflection view resets cache");
+    for(int x=1;x<=30;++x)
+        check(!TrackReflectionHistory({(float)x,0,0},Zone_CityRuins,100+x,&elapsed), "small camera steps stay in cache radius");
+    check(TrackReflectionHistory({31,0,0},Zone_CityRuins,131,&elapsed), "walking beyond cache origin resets despite tiny frame step");
+    check(!TrackReflectionHistory({31,0,0},Zone_CityRuins,132,&elapsed) && elapsed==1, "elapsed cache time recorded");
+    check(TrackReflectionHistory({31,0,0},Zone_Desert,133,&elapsed), "zone change clears history");
+    check(!TrackReflectionHistory({60,0,0},Zone_Desert,134,&elapsed), "camera remains within anchor radius");
+    check(TrackReflectionHistory({2,0,0},Zone_Desert,135,&elapsed), "large jump across anchor still clears history");
+    check(TrackReflectionHistory({2,0,0},Zone_Desert,200,&elapsed), "long pause or unused cache is discarded");
+    R.envWasActive=false;
+    check(TrackReflectionHistory({2,0,0},Zone_Desert,201,&elapsed), "re-enabling cache starts fresh");
+    check(TrackReflectionHistory({2,0,0},Zone_Desert,199,&elapsed), "backwards clock resets safely");
+    check(TrackReflectionHistory({NAN,0,0},Zone_Desert,202,&elapsed) && !R.envWasActive, "invalid origin cannot poison cache tracking");
     R.bbDesc.Width = 1920; R.bbDesc.Height = 1080;
     check(SceneSized(960,540) && SceneSized(3840,2160), "internal half and double resolution qualify");
     check(!SceneSized(1024,1024) && !SceneSized(640,360) && !SceneSized(8000,4500), "shadow and out-of-range buffers rejected");
@@ -56,8 +70,9 @@ int main() {
     EndFrame(); check(!R.linCand && refs(shortLived) == base, "below-threshold candidate is released");
     R.curDSV = shortLived; OnDraw(); R.curDSV = nullptr;
     check(refs(shortLived) == base + 1, "resize fixture is retained");
+    R.envWasActive = true;
     ReleaseSizeDependent();
-    check(!R.dsvCountN && !R.linCand && refs(shortLived) == base, "resize drains all tracked references");
+    check(!R.dsvCountN && !R.linCand && refs(shortLived) == base && !R.envWasActive, "resize drains tracking and invalidates reflection history");
     shortLived->Release(); dsv->Release();
     // A graphics mod/game can leave an append UAV beside its colour target.
     // Restoring eight RTV slots must not silently unbind that UAV or reset its counter.

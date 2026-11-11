@@ -172,12 +172,12 @@ int main() {
     ID3D11PixelShader* probePS=nullptr;
     check(SUCCEEDED(R.dev->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&probePS)),"fallback probe shader");
     code->Release();
-    auto probeFallback=[&]() {
+    auto probeFallback=[&](Pixel expected=Pixel{.5f,.5f,.5f,1}) {
         upload(); R.ctx->PSSetShaderResources(3,1,&memorySRV);
         R.ctx->OMSetRenderTargets(1,&rtv,nullptr);
         R.ctx->OMSetBlendState(R.blendOff,nullptr,~0u); R.ctx->PSSetShader(probePS,nullptr,0); R.ctx->Draw(3,0);
         auto out=read(target); ID3D11ShaderResourceView* none=nullptr; R.ctx->PSSetShaderResources(3,1,&none);
-        for(auto p:out) check(fabsf(p.r-.5f)<1e-4f && fabsf(p.g-.5f)<1e-4f && fabsf(p.b-.5f)<1e-4f,
+        for(auto p:out) check(fabsf(p.r-expected.r)<1e-4f && fabsf(p.g-expected.g)<1e-4f && fabsf(p.b-expected.b)<1e-4f,
             "fallback retains matching scene brightness at any confidence");
     };
     probeFallback();
@@ -202,7 +202,42 @@ int main() {
     auto sky=update(1); unsigned skySeen=0;
     for(auto p:sky) if(p.a>.01f) ++skySeen;
     check(skySeen==seen,"sky directions remembered");
+    // Use the actual RGBA16F production cache and blend state, not just float32.
+    // Uniform premultiplied colour must keep its hue while confidence halves in 20 s.
+    check(R.envRTV && R.blendEnvFade && R.psEnvFade,"production fade resources available");
+    const float remembered[4]={.5f,.25f,.125f,1};
+    R.ctx->ClearRenderTargetView(R.envRTV,remembered);
+    D3D11_VIEWPORT envViewport={0,0,256,256,0,1}; R.ctx->RSSetViewports(1,&envViewport);
+    R.ctx->OMSetRenderTargets(1,&R.envRTV,nullptr);
+    oDraw=[](ID3D11DeviceContext* c,UINT n,UINT first)->void {c->Draw(n,first);};
+    for(int i=0;i<40;++i) DrawReflectionDecay(.5f);
+    R.ctx->OMSetRenderTargets(0,nullptr,nullptr);
+    D3D11_TEXTURE2D_DESC ed; R.envTex->GetDesc(&ed);
+    ed.Usage=D3D11_USAGE_STAGING; ed.BindFlags=0; ed.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+    ID3D11Texture2D* halfRead=nullptr;
+    check(SUCCEEDED(R.dev->CreateTexture2D(&ed,nullptr,&halfRead)),"half-precision readback");
+    R.ctx->CopyResource(halfRead,R.envTex); R.ctx->Flush();
+    D3D11_MAPPED_SUBRESOURCE hm; HRESULT hhr; ULONGLONG hstart=GetTickCount64();
+    do {hhr=R.ctx->Map(halfRead,0,D3D11_MAP_READ,D3D11_MAP_FLAG_DO_NOT_WAIT,&hm);
+        if(hhr!=DXGI_ERROR_WAS_STILL_DRAWING)break; Sleep(1);
+    }while(GetTickCount64()-hstart<10000);
+    check(SUCCEEDED(hhr),"half-precision readback within 10 seconds");
+    auto half=[](uint16_t bits){int e=(bits>>10)&31; float m=(float)(bits&1023);
+        return (bits&0x8000?-1.f:1.f)*(e?std::ldexp(1.f+m/1024.f,e-15):std::ldexp(m,-24));};
+    for(UINT y=0;y<256;y+=31)for(UINT x=0;x<256;x+=31){
+        auto* p=(const uint16_t*)((const char*)hm.pData+y*hm.RowPitch)+x*4;
+        float a=half(p[3]); check(fabsf(a-.5f)<.01f,"FP16 history confidence halves in about 20 seconds");
+        check(fabsf(half(p[0])/a-.5f)<.005f && fabsf(half(p[1])/a-.25f)<.005f && fabsf(half(p[2])/a-.125f)<.005f,
+            "FP16 decay preserves remembered colour and premultiplication");
+    }
+    R.ctx->Unmap(halfRead,0); halfRead->Release();
+    // Half the confidence must mean halfway to the CURRENT sky, without a trust boost.
+    std::fill(bright.begin(),bright.end(),Pixel{.25f,.125f,.0625f,.5f});
+    R.ctx->UpdateSubresource(memory,0,nullptr,bright.data(),N*sizeof(Pixel),0);
+    R.ctx->RSSetViewports(1,&vp);
+    probeFallback(Pixel{.5f,.375f,.3125f,1});
     printf("PASS: WARP reflection memory; seen=%u hidden=%u; confidence, colour, sky-only and near rejection\n",seen,unseen);
+    puts("PASS: actual RGBA16F cache decay, 20-second half-life and stable colour");
     probePS->Release(); memorySRV->Release(); memory->Release();
     R.ctx->ClearState(); R.ctx->Flush();
     for (int i=0;i<3;++i) { srv[i]->Release(); inputs[i]->Release(); }
