@@ -28,6 +28,7 @@ cbuffer Frame : register(b0)
     float4 gMist;            // x ground height the mist settles on, y falloff with height (1/m, 0 = even fog), z even share
     float4 gPrintBounds;     // xz min / max of the live footprints
     float4 gPrintGroup[4];   // the same per group of 12 consecutive prints
+    float4 gSteps[8];        // footfalls in puddles: xyz, w = seconds since (< 0 = none)
     float4 gPrintPos[48];    // footprint xyz
     float4 gPrintDir[48];    // xy heading, z strength
 };
@@ -588,8 +589,39 @@ PartOut VS_Bolt(uint vid, uint iid)
     return o;
 }
 
+// splashes kicked up where the followed character's feet land in puddles: 3 staggered crowns per footfall
+PartOut VS_StepSplash(uint vid, uint iid)
+{
+    PartOut o = (PartOut)0;
+    uint k = iid / 3u, j = iid % 3u;
+    float4 st = gSteps[k];
+    uint s = (uint)(abs(st.x) * 97.0 + abs(st.z) * 131.0) * 3u + j;   // stable per footfall
+    float life = 0.30 + 0.10 * Hash(s + 11u);
+    float age = (st.w - 0.04 * j) / life;
+    bool ok = st.w >= 0 && age > 0 && age < 1;
+    float2 off = (float2(Hash(s + 1u), Hash(s + 2u)) * 2 - 1) * 0.13;
+    float3 p = st.xyz + float3(off.x, 0.0, off.y);
+    uint corner = vid % 6u;
+    float2 q = float2((corner == 1 || corner == 2 || corner == 4) ? 1 : -1,
+                      (corner == 2 || corner == 4 || corner == 5) ? 1 : 0);
+    float3 toCam = gCamPosTime.xyz - p;
+    float3 right = normalize(cross(float3(0, 1, 0), toCam));
+    float scale = (j == 0 ? 2.6 : 1.6) * (0.9 + 0.3 * Hash(s + 3u));   // a foot throws water further than a drop
+    float3 w = p + toCam * (0.06 / max(length(toCam), 0.1))
+             + right * q.x * 0.13 * scale + float3(0, 1, 0) * (q.y * 0.16 - 0.02) * scale;
+    float4 c = Project(w);
+    o.pos = ok ? c : float4(0, 0, -1, 1);
+    o.viewZ = c.w;
+    o.uv = q;
+    o.age = saturate(age);
+    o.seed = Hash(s + 4u);
+    o.alpha = ok ? 0.9 : 0;
+    return o;
+}
+
 PartOut VS_Particles(uint vid : SV_VertexID, uint iid : SV_InstanceID)
 {
+    if (gParticle.x > 5.5) return VS_StepSplash(vid, iid);
     if (gParticle.x > 4.5) return VS_Bolt(vid, iid);
     if (gParticle.x > 3.5) return VS_Splash(vid, iid);
     PartOut o;
@@ -693,7 +725,7 @@ float4 PS_Particles(PartOut i) : SV_Target
         a *= saturate((sceneZ - i.viewZ + (type > 3.5 ? 0.03 : 0.0)) / soft);   // soft depth test against the scene
     }
     float3 col;
-    if (type > 4.5)
+    if (type > 4.5 && type < 5.5)
     {
         // lightning: very bright core with a soft halo; intensity follows the strike flicker
         float x = abs(i.uv.x) * 3.0;                 // core at |x| < 1

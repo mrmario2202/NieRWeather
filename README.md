@@ -24,7 +24,7 @@ During rain the ground gets wet: darker, faintly reflective surfaces, and puddle
 
 Weather is rolled every ~20 minutes of outdoor play (25% chance), lasts 5-15 minutes and fades in/out over 60 s.
 It never starts during cutscenes, movies, hacking, flight-unit sections or menus, and fades out quickly if one begins.
-In City Ruins, 10% of weather events are snow instead of rain, and 30% of the rain events are thunderstorms (SnowChance, StormChance). During snow, up-facing surfaces gradually whiten (patchy, then fuller, keeping the shadows of the ground beneath, with faint glints) and melt into wet slush afterwards. 2B leaves footprints in the snow that fill in again over a couple of minutes.
+In City Ruins, 10% of weather events are snow instead of rain, and 30% of the rain events are thunderstorms (SnowChance, StormChance). During snow, up-facing surfaces gradually whiten (patchy, then fuller, keeping the shadows of the ground beneath, with faint glints) and melt into wet slush afterwards. 2B leaves footprints in the snow that fill in again over a couple of minutes, and kicks up spray where her feet land in puddles.
 
 ## Install
 

@@ -169,7 +169,9 @@ struct Renderer {
     struct Print { float x, y, z, yaw, t; };
     Print prints[48] = {};
     int printNext = 0;
-    float printClock = 0, fpAcc = 0, fpVy = 0, fpSide = 1;
+    Print steps[8] = {};   // recent footfalls in puddles (splashes)
+    int stepNext = 0;
+    float printClock = 0, fpAcc = 0, fpVy = 0, fpSide = 1, fpAir = 0;
     bool fpHave = false;
     float3 fpPrev{};
     float stepDist = 0, stepAir = 0, stepVy = 0, stepSpeed = 0;
@@ -273,7 +275,7 @@ static bool LoadShaderOverride(bool initial) {
     return ok;
 }
 
-static constexpr UINT kFrameCBSize = 2048;   // FrameCB (checked below)
+static constexpr UINT kFrameCBSize = 2304;   // FrameCB (checked below)
 
 static bool CreatePipeline() {
     HMODULE dc = LoadLibraryExW(L"d3dcompiler_47.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
@@ -563,6 +565,7 @@ struct alignas(16) FrameCB {
     float mist[4];    // x mist floor height, y falloff (1/m), z even share
     float printBounds[4];      // xz min, xz max of the live footprints
     float printGroup[4][4];    // the same per group of 12 consecutive prints (a stretch of the trail)
+    float steps[8][4];         // footfalls in puddles: xyz, w = seconds since (-1 = none)
     float printPos[48][4];     // xyz
     float printDir[48][4];     // xy = cos/sin of heading, z = strength
 };
@@ -591,37 +594,62 @@ static void FillFootprints(FrameCB& f) {
         f.printGroup[k][0] = g[k][0] - pad; f.printGroup[k][1] = g[k][1] - pad;
         f.printGroup[k][2] = g[k][2] + pad; f.printGroup[k][3] = g[k][3] + pad;
     }
+    for (int i = 0; i < 8; ++i) {
+        const auto& s = R.steps[i];
+        float age = R.printClock - s.t;
+        f.steps[i][0] = s.x; f.steps[i][1] = s.y; f.steps[i][2] = s.z;
+        f.steps[i][3] = (s.t > 0.f && age < 1.f) ? age : -1.f;
+    }
 }
 
 // Footprints: one per stride while the followed character is on the ground and there is snow cover, left / right
 // alternating. Independent of the (optional) footstep sounds.
+static float FPuddleNoise(float x, float z);
+
+// A foot comes down at (x, y, z): a print in snow, a splash in a puddle.
+static void Footfall(float x, float y, float z, float yaw, bool snow, float puddleLvl) {
+    if (snow) {
+        auto& pr = R.prints[R.printNext];
+        R.printNext = (R.printNext + 1) % 48;
+        pr = {x, y, z, yaw, R.printClock};
+    } else if (FPuddleNoise(x, z) > lerpf(1.02f, 0.56f, puddleLvl) + 0.04f) {   // same puddles as the shader
+        auto& st = R.steps[R.stepNext];
+        R.stepNext = (R.stepNext + 1) % 8;
+        st = {x, y, z, yaw, R.printClock};
+    }
+}
+
+// Footfalls of the followed character: one per stride while grounded (left / right alternating, stride length from
+// speed) and both feet on landing. Independent of the (optional) footstep sounds.
 static void UpdateFootprints(float dt) {
     const GameState& gs = R.gs;
     if (IsPausedUI(gs) || dt <= 0.f) return;
     R.printClock += dt;
-    if (!gs.playerValid || IsSuppressed(gs) || R.wo.snowCover < 0.15f || R.wo.snowMelting) { R.fpHave = false; return; }
+    bool snow = R.wo.snowCover >= 0.15f && !R.wo.snowMelting;
+    float puddleLvl = clamp01(R.wo.groundWet * 1.4f * (0.25f + 0.75f * R.openness));   // as the shader's puddle level
+    if (!gs.playerValid || IsSuppressed(gs) || (!snow && puddleLvl < 0.02f)) { R.fpHave = false; return; }
     float3 p = gs.playerPos;
-    if (!R.fpHave) { R.fpPrev = p; R.fpHave = true; R.fpAcc = 0.f; R.fpVy = 0.f; return; }
+    if (!R.fpHave) { R.fpPrev = p; R.fpHave = true; R.fpAcc = 0.f; R.fpVy = 0.f; R.fpAir = 0.f; return; }
     float dx = p.x - R.fpPrev.x, dy = p.y - R.fpPrev.y, dz = p.z - R.fpPrev.z;
     R.fpPrev = p;
     if (dx * dx + dy * dy + dz * dz > 9.f) { R.fpAcc = 0.f; return; }   // teleport / respawn
     R.fpVy = approach(R.fpVy, dy / dt, dt, 0.08f);
-    if (fabsf(R.fpVy) > 1.5f) { R.fpAcc = 0.f; return; }                // jumping / falling / gliding
+    if (fabsf(R.fpVy) > 1.5f) { R.fpAcc = 0.f; R.fpAir += dt; return; }   // jumping / falling / gliding
     float h = sqrtf(dx * dx + dz * dz);
+    float yaw = h > 1e-5f ? atan2f(dz, dx) : 0.f;
+    if (R.fpAir > 0.45f) {   // landing: both feet
+        for (int side = -1; side <= 1; side += 2)
+            Footfall(p.x - sinf(yaw) * 0.12f * side, p.y, p.z + cosf(yaw) * 0.12f * side, yaw, snow, puddleLvl);
+        R.fpAcc = 0.f;
+    }
+    R.fpAir = 0.f;
     if (h < 1e-5f) return;
     R.fpAcc += h;
     float stride = fminf(fmaxf(0.5f + 0.1f * (h / dt), 0.55f), 1.4f);   // longer strides when running
     if (R.fpAcc < stride) return;
     R.fpAcc = 0.f;
     R.fpSide = -R.fpSide;
-    float yaw = atan2f(dz, dx);
-    auto& pr = R.prints[R.printNext];
-    R.printNext = (R.printNext + 1) % 48;
-    pr.x = p.x - sinf(yaw) * 0.11f * R.fpSide;
-    pr.z = p.z + cosf(yaw) * 0.11f * R.fpSide;
-    pr.y = p.y;
-    pr.yaw = yaw;
-    pr.t = R.printClock;
+    Footfall(p.x - sinf(yaw) * 0.11f * R.fpSide, p.y, p.z + cosf(yaw) * 0.11f * R.fpSide, yaw, snow, puddleLvl);
 }
 
 static_assert(sizeof(FrameCB) <= kFrameCBSize, "FrameCB too large for the constant buffer");
@@ -785,6 +813,14 @@ static void RenderWeather(ID3D11RenderTargetView* targetRTV, ID3D11Texture2D* ta
             f.wind[0] = L.windX; f.wind[1] = ly.fall; f.wind[2] = L.windZ; f.wind[3] = (float)count;
             UploadCB(f);
             oDrawInstanced(R.ctx, 6, count, 0, 0);
+        }
+        // splashes where the character's feet hit puddles (3 crowns per footfall)
+        bool steps = false;
+        for (auto& s : f.steps) steps = steps || s[3] >= 0.f;
+        if (steps) {
+            f.particle[0] = 6.f; f.particle[1] = 1.f;
+            UploadCB(f);
+            oDrawInstanced(R.ctx, 6, 24, 0, 0);
         }
     }
 
