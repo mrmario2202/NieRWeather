@@ -100,6 +100,8 @@ struct Renderer {
     int qFrame = 0;
     bool qIssued[4] = {};
     double gpuMsSum = 0; int gpuMsN = 0; float gpuMsMax = 0;
+    int profileLeft = 0, profileN = 0, profileSkip = 0;
+    double profileSum = 0; float profileMax = 0;
     double lastProbe = 0;
 
     // depth
@@ -573,7 +575,7 @@ struct alignas(16) FrameCB {
     float bolt0[4];   // xyz bolt base (camera height, far away), w intensity
     float bolt1[4];   // x seed, y distance
     float snow[4];    // x cover, y melting
-    float windOff[4]; // xz integrated wind displacement (m)
+    float windOff[4]; // xz wind displacement; y precise surface occlusion, w disable SSR
     float mist[4];    // x mist floor height, y falloff (1/m), z even share
     float printBounds[4];      // xz min, xz max of the live footprints
     float printGroup[4][4];    // the same per group of 12 consecutive prints (a stretch of the trail)
@@ -744,6 +746,8 @@ static void RenderWeather(ID3D11RenderTargetView* targetRTV, ID3D11Texture2D* ta
     f.bolt1[0] = wo.boltSeed; f.bolt1[1] = wo.boltDist; f.bolt1[2] = wo.boltDebug ? 1.f : 0.f;
     f.snow[0] = clamp01(wo.snowCover * cover); f.snow[1] = wo.snowMelting ? 1.f : 0.f;
     f.windOff[0] = (float)R.windOffX; f.windOff[2] = (float)R.windOffZ;
+    f.windOff[1] = g_cfg.surfaceOcclusion ? 1.f : 0.f;
+    f.windOff[3] = g_cfg.puddleReflections ? 0.f : 1.f;
     f.mist[0] = R.mistFloor; f.mist[1] = fmaxf(L.fogFalloff, 0.f); f.mist[2] = clamp01(L.fogEven);
     f.mist[3] = clamp01(L.clouds * s1);
     FillFootprints(f);
@@ -885,6 +889,12 @@ static void CollectGpuTiming() {
         if (dj.Disjoint || !dj.Frequency) continue;
         float ms = (float)((double)(t1 - t0) * 1000.0 / (double)dj.Frequency);
         R.gpuMsSum += ms; ++R.gpuMsN; if (ms > R.gpuMsMax) R.gpuMsMax = ms;
+        if (R.profileLeft > 0) {
+            if (R.profileSkip > 0) { --R.profileSkip; continue; }
+            R.profileSum += ms; R.profileMax = fmaxf(R.profileMax, ms); ++R.profileN;
+            if (--R.profileLeft == 0)
+                Log("cmd: GPU profile samples=%d avg=%.3fms max=%.3fms", R.profileN, R.profileSum / R.profileN, R.profileMax);
+        }
     }
     R.qFrame++;
 }
@@ -1365,10 +1375,15 @@ static void EndFrame() {
 void RenderSetDebugView(int v) { R.debugView = v < 0 || v > 2 ? 0 : v; Log("debug view %d", R.debugView); }
 void RenderLogStatus() {
     char state[512];
-    Log("cmd: status %s | openness=%.3f raw=%.3f depth=%d scene=%d readbackPending=%d",
+    Log("cmd: status %s | openness=%.3f raw=%.3f depth=%d scene=%d readbackPending=%d reflections=%d surfaceOcclusion=%d",
         g_weather.DescribeState(state, sizeof state), R.openness, R.opennessRaw,
-        R.linSRV != nullptr, !R.usePresentMode, R.openPending);
+        R.linSRV != nullptr, !R.usePresentMode, R.openPending, (int)g_cfg.puddleReflections, (int)g_cfg.surfaceOcclusion);
 }
+void RenderStartGpuProfile(int samples) {
+    R.profileLeft = samples < 30 ? 30 : (samples > 1800 ? 1800 : samples);
+    R.profileN = 0; R.profileSum = 0; R.profileMax = 0; R.profileSkip = 4;
+}
+bool RenderGpuProfileFinished() { return R.profileLeft == 0; }
 
 // Test tool: the finished frame (HUD included) as a 24-bit BMP. Stalls for one readback; only on request.
 static void CaptureBackbuffer(const std::wstring& path) {

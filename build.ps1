@@ -2,6 +2,9 @@
 #   powershell -ExecutionPolicy Bypass -File build.ps1 [-Install]
 param([switch]$Install)
 $ErrorActionPreference = 'Stop'
+if ($Install -and (Get-Process NieRAutomata -ErrorAction SilentlyContinue)) {
+    throw 'Close NieR normally before installing. Use tools/install.ps1 for settings-preserving backup and hash verification.'
+}
 $root = $PSScriptRoot
 $zig = Join-Path $env:LOCALAPPDATA 'zig\zig-x86_64-windows-0.17.1\zig.exe'
 $out = Join-Path $root 'build'

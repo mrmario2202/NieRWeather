@@ -14,7 +14,7 @@ $commit = (& git -C $root rev-parse HEAD).Trim()
 if ($LASTEXITCODE) { throw 'Release build failed.' }
 $after = & git -C $root status --porcelain --untracked-files=normal
 if ($LASTEXITCODE -or $after -or ((& git -C $root rev-parse HEAD).Trim() -ne $commit)) { throw 'Source changed during packaging.' }
-$stage = Join-Path $root "build\package-$version-$($commit.Substring(0,8))"
+$stage = Join-Path $root "build\package-$version-$($commit.Substring(0,8))-$([guid]::NewGuid().ToString('N').Substring(0,8))"
 $plugin = Join-Path $stage 'NieRWeather'
 New-Item -ItemType Directory -Force $plugin | Out-Null
 Copy-Item -LiteralPath $dll -Destination (Join-Path $plugin 'NieRWeather.dll') -Force

@@ -67,6 +67,10 @@ static const char* kDefaultIni =
     "; Storm sky flashes and visible lightning bolts can be disabled independently\n"
     "LightningFlashes=1\n"
     "LightningBolts=1\n"
+    "; Screen-space puddle reflections; 0 keeps cheaper sky-colour reflections\n"
+    "PuddleReflections=1\n"
+    "; More precise roof checks for wet/snow ground (extra GPU cost; off-screen roofs cannot be detected)\n"
+    "SurfaceOcclusion=0\n"
     "; 2B (and a partner) get soaked in the rain using the game's own wetness effect, and dry off afterwards\n"
     "CharacterWetness=1\n"
     "\n"
@@ -155,6 +159,8 @@ void LoadConfig() {
     c.atmosphereStrength = GetF("Visual", "AtmosphereStrength", 1.f, 0.f, 2.f);
     c.lightningFlashes = GetB("Visual", "LightningFlashes", true);
     c.lightningBolts = GetB("Visual", "LightningBolts", true);
+    c.puddleReflections = GetB("Visual", "PuddleReflections", true);
+    c.surfaceOcclusion = GetB("Visual", "SurfaceOcclusion", false);
     c.characterWetness = GetB("Visual", "CharacterWetness", true);
 
     std::string fw = GetStr("Debug", "ForceWeather", "");

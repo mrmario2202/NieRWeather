@@ -24,7 +24,7 @@ cbuffer Frame : register(b0)
     float4 gBolt0;           // xyz lightning bolt base, w intensity
     float4 gBolt1;           // x seed, y distance
     float4 gSnow;            // x snow cover, y melting
-    float4 gWindOff;         // xz wind displacement integrated over time (m) - particles drift smoothly when the wind changes
+    float4 gWindOff;         // xz wind displacement; y precise surface roof checks, w disable screen-space reflections
     float4 gMist;            // x ground height the mist settles on, y falloff with height (1/m, 0 = even fog), z even share,
                              // w cloud deck contrast (0 = flat overcast)
     float4 gPrintBounds;     // xz min / max of the live footprints
@@ -348,12 +348,13 @@ float4 PS_Atmosphere(FsOut i) : SV_Target
 
                 float up = saturate((n.y - 0.80) / 0.15);
                 float distFade = saturate(1 - (dist - 45) / 45);
-                float wetSurf = gWet.x * lerp(0.3, 1.0, up) * distFade;
+                float surfaceOpen = gWindOff.y > 0.5 ? SkyOpenAbove(p) : 1;
+                float wetSurf = gWet.x * lerp(0.3, 1.0, up) * distFade * surfaceOpen;
 
                 // puddles: grow from the noise peaks as puddle level rises
                 float thr = lerp(1.02, 0.56, gWet.y);
                 float nz = PuddleNoise(p.xz);
-                float pudBase = up * flat * distFade * step(0.01, gWet.y);
+                float pudBase = up * flat * distFade * step(0.01, gWet.y) * surfaceOpen;
                 float pud = smoothstep(thr, thr + 0.09, nz) * pudBase * step(gSnow.x, 0.02);
                 float rim = smoothstep(thr - 0.07, thr, nz) * pudBase * (1 - pud);   // damp ground around puddles
 
@@ -365,7 +366,7 @@ float4 PS_Atmosphere(FsOut i) : SV_Target
                     float fadeS = saturate(1 - (dist - 110) / 50);
                     float patch = ValueNoise(p.xz * 0.45) * 0.6 + ValueNoise(p.xz * 2.1 + 9.1) * 0.4;
                     float thrS = lerp(1.15, -0.05, gSnow.x);           // cover 0 -> nothing, 1 -> almost everything
-                    float snowAmt = smoothstep(thrS, thrS + 0.18, patch) * upS * onPlayer * fadeS;
+                    float snowAmt = smoothstep(thrS, thrS + 0.18, patch) * upS * onPlayer * fadeS * surfaceOpen;
                     // melting: thinner, greyer slush
                     // Snow keeps the lighting of the ground it lies on: shadows stay (cool and blue), slopes are a
                     // little darker, and a fine grain stops it being one flat white.
@@ -407,7 +408,8 @@ float4 PS_Atmosphere(FsOut i) : SV_Target
                     float ndv = saturate(dot(N, V));
                     float fres = 0.02 + 0.98 * pow(1 - ndv, 5);
                     float3 R = reflect(-V, N);
-                    float4 hit = TraceReflection(p, R);
+                    float4 hit = 0;
+                    if (gWindOff.w < 0.5) hit = TraceReflection(p, R);
                     float3 refl = lerp(overcast * (1 + flash * 2.0), hit.rgb, hit.w);
                     c = lerp(c, refl, saturate(fres * reflAmt * 0.9));
                 }

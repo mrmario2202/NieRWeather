@@ -3,6 +3,8 @@
 Occasional, zone-specific weather for NieR:Automata (Steam, 2026 build 25901062), with procedural ambient sound.
 Purely visual: no gameplay changes.
 
+Version 0.2 adds stronger device recovery, local surface weather and safer development/installation tools.
+
 | Zone | Weather | Sound |
 |---|---|---|
 | City Ruins | Rain showers, sometimes a **thunderstorm** with visible lightning bolts; **rare snow** (NieR Replicant callback) with light snow cover | light rain / storm + thunder / soft hush |
@@ -43,6 +45,19 @@ Uninstall: delete the `NieRWeather` folder.
 fog strength; `[General]` volume. Most changes apply a few seconds after saving the file, while the game runs
 (`Enabled` and `DrawMode` need a restart). Values may carry `;` comments.
 
+`[Visual] LightningFlashes=0` disables sky flashes; `LightningBolts=0` independently disables visible bolts.
+Both default to `1` and apply live; thunder is retained. `[Schedule] FirstCheckSooner=0` uses a full interval before
+the first weather roll instead of the usual shorter first wait. Invalid numbers use bounded defaults, with dot
+decimals accepted independently of the game's locale.
+
+Two optional graphics controls apply live: `PuddleReflections=0` keeps inexpensive sky-colour reflections instead
+of tracing screen-space reflections; `SurfaceOcclusion=1` uses more precise visible-roof checks for wetness, puddles
+and snow. Surface occlusion costs extra GPU time and cannot detect off-screen roofs. Defaults are reflections on
+and precise surface occlusion off.
+
+Wetness and snow stay with their area. Traveling from snowy City Ruins to the Desert does not bring snow or puddles
+along; the City keeps developing or drying its own surfaces while you are away. Melting snow leaves wet ground.
+
 Hotkeys (`Hotkeys=1`; ignored while Alt, Ctrl or Shift is held, so overlay shortcuts like Alt+F10 don't trigger them):
 
 | Key | Action |
@@ -70,7 +85,7 @@ Hotkeys (`Hotkeys=1`; ignored while Alt, Ctrl or Shift is held, so overlay short
 - **Splashes:** each splash instance picks a random visible pixel, reconstructs the ground point and normal from the linear depth, and plays a ~0.25 s crown (flaring rim + 3-5 droplets on parabolas) there if the surface is flat and up-facing.
 - **Character wetness:** calls the game's WetObjectManager::SetWet(manager, level, slot) (the function the water system uses; it takes the manager's lock and validates the entity handle) every 2 s for the two local character slots while outdoors in rain; the game's own drying timer handles the rest.
 - **Wet footsteps:** steps are detected from the followed character's movement (stride from ground speed, airborne/landing from vertical speed). On wet ground, puddles (same puddle pattern as the shader, computed on the CPU) or snow cover, a procedural slap+droplets, splash+bubbles or crunch is mixed into the weather audio (WetFootsteps, FootstepVolume). Dry ground keeps only the game's own footsteps.
-- **Audio:** procedural synthesis (no samples) through XAudio2; ducks in menus/cutscenes, muffles distant weather under cover while nearby roof taps and eaves drips remain audible during rain. Output-device/voice errors trigger worker-owned engine recreation while retaining the synth state. Recovery uses five attempts with increasing delays; persistent failure disables output until the next game start.
+- **Audio:** procedural synthesis (no samples) through XAudio2; ducks in menus/cutscenes, muffles distant weather under cover while nearby roof taps and eaves drips remain audible during rain. Output-device/voice errors trigger worker-owned engine recreation while retaining the synth state. Five fast retries are followed by quiet retries every 30 seconds, including when no output device exists at startup. The combined weather/footstep source has a smooth output safety limit, and footstep tails follow menu muting and live disabling.
 - **Footprints:** while the followed character is grounded on snow cover, a print is placed every stride (left/right
   alternating, stride length from speed). The last 48 go to the shader in four spatial groups; each is a boot-sized
   hollow with a scuffed ring that fades as fresh snow fills it.
@@ -80,6 +95,11 @@ Hotkeys (`Hotkeys=1`; ignored while Alt, Ctrl or Shift is held, so overlay short
   `tools/boot.ps1` starts the game and loads save slot 1 without any keyboard input; `tools/nwcmd.ps1` sends commands
   and prints the results; `tools/travel.ps1 "Desert: Camp"` fast travels through the access point menu (arrival
   positions in `tools/access_points.json`). The virtual controller only appears once a pad command has been used.
+  `status` reports current weather, wetness/snow, depth/openness and audio recovery generation immediately.
+  `audiofault` exercises recovery without resetting weather. Failed commands stop the batch immediately; the sender
+  correlates each batch with unique markers. Screenshots use simple names and are acknowledged one frame at a time.
+  `profile 240` collects a bounded weather-pass GPU timing sample. `nwcmd.ps1 -CancelPending` preempts old queued
+  actions; sender timeouts also queue cancellation. `pad off` disconnects the virtual pad when testing is done.
 - **Shader hot reload (development):** `tools/push_hlsl.py` writes the HLSL from `shaders.h` to `NieRWeather.hlsl`
   next to the DLL; the running game recompiles it within a second (`--remove` returns to the built-in shaders).
 
@@ -90,10 +110,16 @@ Hotkeys (`Hotkeys=1`; ignored while Alt, Ctrl or Shift is held, so overlay short
 
 Third-party: MinHook (BSD-2), see `src/third_party/minhook/LICENSE.txt`.
 
+`tools/install.ps1` rebuilds and installs only while the game is closed, keeps a rollback DLL/settings copy, preserves
+the existing INI and verifies its hash. The installation receipt is `build/install-receipt.json`.
+`tools/check.ps1 [-IncludeDevice]` runs one bounded validation pass and saves reports under `build/`.
+`tools/package.ps1` requires a clean committed checkout, rebuilds it and creates `dist/NieRWeather-0.2.0.zip` with
+a source commit/DLL hash manifest. Packages contain no personal settings, logs or saves.
+
 Offline audio checks: `powershell -ExecutionPolicy Bypass -File tools/check_audio.ps1` verifies all weather presets,
 mute and clear transitions, and exports `build/sheltered_storm.wav` (6 s outdoors, 8 s entering shelter,
 6 s returning outside, then clearing). `tools/check_audio_recovery.ps1` exercises real XAudio2 in a separate muted
-process: fault recovery, synth retention, queued output, retry exhaustion and shutdown during backoff. It requires an
+process: fault recovery, synth retention, queued output, slow retry, initial-device failure and shutdown during backoff. It requires an
 available Windows output device and does not control the game. These checks do not replace in-game listening.
 
 Live audio capture: `tools/check_live_audio.ps1` waits for the scripted boot, captures 12-second speaker-loopback

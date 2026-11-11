@@ -541,6 +541,13 @@ void WeatherSynth::processChunk(float* out, int n) {
     // Fully muted (paused, ducked to 0, master 0): skip synthesis; fades keep advancing in render().
     if (gain_ * (1.0f - duck_) < 1e-6f && gTarget * (1.0f - dTarget) < 1e-6f) {
         gain_ = gTarget; duck_ = dTarget;
+        // A roll/delayed impact that becomes inaudible belongs to the past.
+        // Do not freeze it through a cutscene/menu and replay it when sound returns.
+        if (tails) {
+            ImpactLayer* impacts[] = {&drops_, &leaves_, &drips_, &roof_, &eaves_};
+            for (auto* layer : impacts) for (auto& voice : layer->v) voice.life = 0;
+            for (auto& voice : thunder_) voice.active = false;
+        }
         std::memset(out, 0, sizeof(float) * 2 * n);
         return;
     }

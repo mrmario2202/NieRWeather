@@ -95,6 +95,10 @@ static void Run() {
         Check(g_cfg.volume == 1.25f && g_cfg.footstepVolume == 1.f, "C locale independent decimals");
     }
     std::setlocale(LC_NUMERIC, oldC.c_str());
+    Load("[Visual]\nPuddleReflections=off\nSurfaceOcclusion=yes\n");
+    Check(!g_cfg.puddleReflections && g_cfg.surfaceOcclusion, "optional rendering quality switches load");
+    Load("");
+    Check(g_cfg.puddleReflections && !g_cfg.surfaceOcclusion, "default quality preserves prior cost and appearance");
 }
 
 int main() {

@@ -33,6 +33,13 @@ static void wav(const char* path, const std::vector<float>& samples) {
     fclose(f);
 }
 int main(int argc, char** argv) {
+    {
+        wxa::WeatherSynth silent;
+        silent.setDuck(1.f); render(silent, 6.f);
+        silent.triggerThunder(0.f); render(silent, 1.f);
+        silent.setDuck(0.f, 0.05f);
+        require(render(silent, 3.f) == 0 && silent.idle(), "muted thunder is discarded rather than replayed after a menu/cutscene");
+    }
     for (int w = 1; w < (int)wxa::Weather::Count; ++w) {
         wxa::WeatherSynth s;
         s.setWeather((wxa::Weather)w, 1.f, 0.f);
