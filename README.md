@@ -114,7 +114,8 @@ Third-party: MinHook (BSD-2), see `src/third_party/minhook/LICENSE.txt`.
 the existing INI and verifies its hash. The installation receipt is `build/install-receipt.json`.
 `tools/check.ps1 [-IncludeDevice]` runs one bounded validation pass and saves reports under `build/`.
 `tools/package.ps1` requires a clean committed checkout, rebuilds it and creates `dist/NieRWeather-0.2.0.zip` with
-a source commit/DLL hash manifest. Packages contain no personal settings, logs or saves.
+a source commit/DLL hash manifest. A passing validation fingerprint must match the current source/tests/tools;
+stale results are refused. Packages contain no personal settings, logs or saves.
 
 Offline audio checks: `powershell -ExecutionPolicy Bypass -File tools/check_audio.ps1` verifies all weather presets,
 mute and clear transitions, and exports `build/sheltered_storm.wav` (6 s outdoors, 8 s entering shelter,

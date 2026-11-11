@@ -9,6 +9,13 @@ if (-not $version -or $version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid sou
 $sourceState = & git -C $root status --porcelain --untracked-files=normal
 if ($LASTEXITCODE -or $sourceState) { throw 'Commit source changes before packaging so the manifest identifies the source.' }
 $commit = (& git -C $root rev-parse HEAD).Trim()
+$proofPath = Join-Path $root 'build\checks-source.json'
+if (-not (Test-Path -LiteralPath $proofPath)) { throw 'Run tools/check.ps1 before packaging.' }
+$proof = Get-Content -LiteralPath $proofPath -Raw | ConvertFrom-Json
+$fingerprint = (& python (Join-Path $PSScriptRoot 'source_fingerprint.py')).Trim()
+if ($LASTEXITCODE -or -not $proof.passed -or $proof.sourceFingerprint -ne $fingerprint) {
+    throw 'Validation is missing, failed or stale for this source. Run tools/check.ps1.'
+}
 # Rebuild from the identified clean commit; do not attach a new manifest to an old DLL.
 & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'build.ps1')
 if ($LASTEXITCODE) { throw 'Release build failed.' }
@@ -20,7 +27,8 @@ New-Item -ItemType Directory -Force $plugin | Out-Null
 Copy-Item -LiteralPath $dll -Destination (Join-Path $plugin 'NieRWeather.dll') -Force
 Copy-Item -LiteralPath (Join-Path $root 'README.md') -Destination (Join-Path $stage 'README.md') -Force
 Copy-Item -LiteralPath (Join-Path $root 'src\third_party\minhook\LICENSE.txt') -Destination (Join-Path $stage 'MinHook-LICENSE.txt') -Force
-$manifest = [ordered]@{ version=$version; commit=$commit; builtDllSha256=(Get-FileHash -LiteralPath $dll).Hash; packagedAt=(Get-Date).ToUniversalTime().ToString('o') }
+$manifest = [ordered]@{ version=$version; commit=$commit; builtDllSha256=(Get-FileHash -LiteralPath $dll).Hash;
+    packagedAt=(Get-Date).ToUniversalTime().ToString('o'); validation=$proof }
 $manifest | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $stage 'manifest.json') -Encoding UTF8
 $dist = Join-Path $root 'dist'
 New-Item -ItemType Directory -Force $dist | Out-Null

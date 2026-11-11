@@ -5,6 +5,8 @@ $root = Split-Path $PSScriptRoot -Parent
 $out = Join-Path $root 'build'
 New-Item -ItemType Directory -Force $out | Out-Null
 $results = @()
+$fingerprint = (& python (Join-Path $PSScriptRoot 'source_fingerprint.py')).Trim()
+if ($LASTEXITCODE) { throw 'Could not fingerprint validation source.' }
 $failed = $false
 $checks = @('check_config','check_weather','check_devtools','check_game_state','check_render_resources','check_surface_shader','check_audio','check_audio_mix')
 if ($IncludeDevice) { $checks += 'check_audio_recovery' }
@@ -31,5 +33,11 @@ $shaderOutput | Set-Content -LiteralPath (Join-Path $out 'check_shaders.log') -E
 $results += [pscustomobject]@{ check='check_shaders'; passed=($code -eq 0); seconds=$null }
 if ($code) { $failed=$true; Write-Output $shaderOutput }
 $results | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $out 'checks.json') -Encoding UTF8
+$after = (& python (Join-Path $PSScriptRoot 'source_fingerprint.py')).Trim()
+if ($LASTEXITCODE -or $after -ne $fingerprint) { $failed = $true; Write-Output 'Source changed while validation ran.' }
+[ordered]@{ passed=(-not $failed); sourceFingerprint=$fingerprint;
+    checkedAt=(Get-Date).ToUniversalTime().ToString('o'); sourceCommit=((& git -C $root rev-parse HEAD).Trim());
+    deviceChecks=[bool]$IncludeDevice; checks=@($results | ForEach-Object { $_.check }) } |
+    ConvertTo-Json | Set-Content -LiteralPath (Join-Path $out 'checks-source.json') -Encoding UTF8
 $results | Format-Table -AutoSize | Out-String | Write-Output
 if ($failed) { throw 'Validation failed; inspect build/check_*.log' }
