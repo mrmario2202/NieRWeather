@@ -52,6 +52,40 @@ int main() {
     weather.ForceStrike(); auto clearFlash = weather.Update(gs, 0.1f, 1.f);
     check(clearFlash.flash > 0 && clearFlash.boltIntensity == 0 && clearFlash.active,
           "flash-only debug strike activates rendering even in dry clear weather");
+    WeatherSystem surfaces; surfaces.Init(); surfaces.Force(EventKind::Snow);
+    WeatherSystem reference; reference.Init(); reference.Force(EventKind::Snow);
+    auto citySnow = tick(surfaces, gs, 800);
+    tick(reference, gs, 800);
+    check(citySnow.snowCover > 0.5f, "City snow develops local cover");
+    auto desert = gs; desert.playerPos = {-175.1f, 11.8f, 20.8f}; desert.camPos = desert.playerPos;
+    check(ZoneAt(desert.playerPos.x, desert.playerPos.z) == Zone_Desert, "real Desert grid fixture");
+    auto sand = tick(surfaces, desert, 150);
+    tick(reference, gs, 150);
+    check(sand.zone == Zone_Desert && sand.snowCover == 0 && sand.groundWet == 0,
+          "snow and puddles do not follow the player into the Desert");
+    // Preview the City while paused: inspect its bank immediately, with no return frames to hide stale state.
+    surfaces.SetPreviewZone(Zone_CityRuins);
+    auto back = surfaces.Update(paused, 0.f, 1.f);
+    auto expected = reference.Update(paused, 0.f, 1.f);
+    check(back.snowCover == expected.snowCover, "offscreen City accumulates exactly as continuous local weather");
+    surfaces.SetPreviewZone(Zone_ResistanceCamp);
+    auto campSnow = surfaces.Update(paused, 0.f, 1.f);
+    check(campSnow.snowCover == back.snowCover && campSnow.groundWet == back.groundWet, "City and Camp share snow surface state");
+    tick(surfaces, paused, 100);
+    auto pausedCamp = surfaces.Update(paused, 0.f, 1.f);
+    surfaces.SetPreviewZone(Zone_CityRuins); auto pausedCity = surfaces.Update(paused, 0.f, 1.f);
+    check(pausedCamp.snowCover == campSnow.snowCover && pausedCity.snowCover == back.snowCover,
+          "pause freezes active and inactive snow banks");
+    surfaces.SetPreviewZone(Zone_Desert); surfaces.ForceClear(); reference.ForceClear();
+    tick(surfaces, desert, 120); tick(reference, gs, 120);
+    surfaces.SetPreviewZone(Zone_CityRuins);
+    auto slush = surfaces.Update(paused, 0.f, 1.f);
+    auto referenceSlush = reference.Update(paused, 0.f, 1.f);
+    check(slush.snowCover == referenceSlush.snowCover && slush.groundWet == referenceSlush.groundWet,
+          "City melts and wets ground while the player is elsewhere");
+    check(slush.snowMelting && slush.groundWet > 0.05f, "melting snow leaves locally wet ground");
+    surfaces.SetPreviewZone(Zone_ResistanceCamp); auto campSlush = surfaces.Update(paused, 0.f, 1.f);
+    check(campSlush.snowCover == slush.snowCover && campSlush.groundWet == slush.groundWet, "City and Camp share meltwater");
     g_cfg = Config{}; g_cfg.chance = 1.f; g_cfg.firstCheckSooner = false;
     g_cfg.checkIntervalMin = 0.5f; g_cfg.minDurationMin = g_cfg.maxDurationMin = 0.5f; g_cfg.fadeSeconds = 1.f;
     WeatherSystem schedule; schedule.Init();

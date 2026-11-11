@@ -20,9 +20,12 @@ using CreateFn = HRESULT(WINAPI*)(IXAudio2**, UINT32, XAUDIO2_PROCESSOR);
 static CreateFn g_create = nullptr;
 static bool g_engineCallbackRegistered = false;
 static std::atomic<HRESULT> g_error{S_OK};
+static std::atomic<bool> g_outputReady{false};
+static std::atomic<uint32_t> g_outputGeneration{0}, g_recoveryCount{0};
 // The event and synths live for the process, including after async shutdown.
 // The detached worker alone touches engine/voice pointers after AudioInit.
 static void SignalError(HRESULT hr) {
+    g_outputReady.store(false);
     HRESULT expected = S_OK;
     g_error.compare_exchange_strong(expected, hr);
     if (g_bufferEvent) SetEvent(g_bufferEvent);
@@ -37,7 +40,8 @@ static EngineCb g_engineCb;
 static float g_buf[kBuffers][kFrames * 2];
 static float g_thunderAt = -1.f, g_thunderDist = 0.8f, g_thunderX = 0.f, g_thunderZ = 0.f;
 static std::atomic<float> g_stepGain{0.8f};
-void AudioSetFootstepGain(float g) { g_stepGain.store(g); }
+static float g_stepGainCurrent = 0.f; // worker-owned, short ramp avoids clicks on menu/config changes
+void AudioSetFootstepGain(float g) { g_stepGain.store(std::isfinite(g) ? fmaxf(0.f, fminf(g, 4.f)) : 0.f); }
 
 struct VoiceCb : public IXAudio2VoiceCallback {
     void STDMETHODCALLTYPE OnBufferEnd(void*) override { SetEvent(g_bufferEvent); }
@@ -51,6 +55,7 @@ struct VoiceCb : public IXAudio2VoiceCallback {
 static VoiceCb g_cb;
 
 static void ReleaseEngine() {
+    g_outputReady.store(false);
     if (g_src) { g_src->DestroyVoice(); g_src = nullptr; }
     if (g_master) { g_master->DestroyVoice(); g_master = nullptr; }
     if (g_xa) {
@@ -81,9 +86,41 @@ static HRESULT CreateEngine() {
     return g_xa->CreateSourceVoice(&g_src, &wf, 0, 2.0f, &g_cb);
 }
 
+// Footsteps are mixed after WeatherSynth's limiter. Keep the combined source
+// safe too, including maximum Volume/FootstepVolume and overlapping landings.
+static void ProtectMix(float* samples, uint32_t count) {
+    for (uint32_t i = 0; i < count; ++i) {
+        float x = samples[i];
+        if (!std::isfinite(x)) { samples[i] = 0.f; continue; }
+        float a = fabsf(x);
+        if (a > 0.85f) samples[i] = copysignf(0.85f + 0.13f * tanhf((a - 0.85f) / 0.13f), x);
+    }
+}
+
+static void MixFootsteps(float* out, uint32_t frames) {
+    FootstepSynth* fs = Footsteps();
+    if (!fs) return;
+    float steps[kFrames * 2] = {};
+    const float target = g_stepGain.load(std::memory_order_relaxed);
+    const float c = 1.f - expf(-1.f / (0.03f * kRate));
+    while (frames) {
+        uint32_t n = frames < kFrames ? frames : kFrames;
+        memset(steps, 0, n * 2 * sizeof(float));
+        fs->Mix(steps, n, 1.f); // always drain voices while muted; do not replay old footsteps on resume
+        for (uint32_t f = 0; f < n; ++f) {
+            g_stepGainCurrent += (target - g_stepGainCurrent) * c;
+            if (fabsf(target - g_stepGainCurrent) < 1e-6f) g_stepGainCurrent = target;
+            out[2*f] += steps[2*f] * g_stepGainCurrent;
+            out[2*f+1] += steps[2*f+1] * g_stepGainCurrent;
+        }
+        out += n * 2; frames -= n;
+    }
+}
+
 static HRESULT Submit(int i) {
     g_synth->render(g_buf[i], kFrames);
-    if (FootstepSynth* fs = Footsteps()) fs->Mix(g_buf[i], kFrames, g_stepGain.load(std::memory_order_relaxed));
+    MixFootsteps(g_buf[i], kFrames);
+    ProtectMix(g_buf[i], kFrames * 2);
     XAUDIO2_BUFFER b = {};
     b.AudioBytes = kFrames * 2 * sizeof(float);
     b.pAudioData = (const BYTE*)g_buf[i];
@@ -141,6 +178,11 @@ static void AudioThread() {
                 next = (next + 1) % kBuffers;
             }
             if (SUCCEEDED(hr) && g_run.load()) hr = g_src->Start(0);
+            if (SUCCEEDED(hr) && SUCCEEDED(g_error.load()) && g_run.load()) {
+                g_outputGeneration.fetch_add(1);
+                if (recovering) g_recoveryCount.fetch_add(1);
+                g_outputReady.store(true);
+            }
             if (SUCCEEDED(hr) && SUCCEEDED(g_error.load()) && g_run.load() && recovering) {
                 Log("audio: output recovered (48 kHz stereo; buffers queued)");
                 recovering = false;
@@ -205,6 +247,11 @@ void AudioShutdown() {
 
 void AudioInjectOutputFault() {
     if (g_run.load()) SignalError(XAUDIO2_E_DEVICE_INVALIDATED);
+}
+
+void AudioLogStatus() {
+    Log("cmd: audio running=%d ready=%d generation=%u recoveries=%u error=0x%08lx",
+        (int)g_run.load(), (int)g_outputReady.load(), g_outputGeneration.load(), g_recoveryCount.load(), g_error.load());
 }
 
 wxa::WeatherSynth* Synth() { return g_synth; }

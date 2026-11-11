@@ -9,6 +9,7 @@ bool AudioInit();           // true when output or background recovery is active
 void AudioShutdown();       // asynchronous stop; worker owns resource teardown
 // Development hook: request one engine recovery without changing synth state.
 void AudioInjectOutputFault();
+void AudioLogStatus();      // read-only atomic diagnostics; never touches worker-owned engine pointers
 wxa::WeatherSynth* Synth(); // retained while output is unavailable; null if startup prerequisites failed
 // thunder for a strike at world (x, z), heard after delaySec; it pans towards the strike as seen when it arrives
 void AudioScheduleThunder(float delaySec, float distance01, float strikeX, float strikeZ);

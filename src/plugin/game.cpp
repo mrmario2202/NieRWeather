@@ -178,6 +178,7 @@ static void ReadCamera(GameState* s) {
 }
 
 bool GameTeleport(float x, float y, float z) {
+    if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) return false;
     if (!g_cameraGame) return false;
     uint8_t* ent = *(uint8_t* const*)(g_cameraGame + kCamFollowEntityOff);
     float p[3] = {x, y, z};

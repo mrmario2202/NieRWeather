@@ -1115,8 +1115,8 @@ static float FPuddleNoise(float x, float z) {
 // splash when landing after being airborne. Sound depends on the ground: snow, puddle or damp.
 static void UpdateFootsteps(float dt) {
     FootstepSynth* fs = Footsteps();
-    if (!fs || !g_cfg.wetFootsteps) return;
-    AudioSetFootstepGain(g_cfg.volume * g_cfg.footstepVolume);
+    AudioSetFootstepGain(g_cfg.wetFootsteps ? g_cfg.volume * g_cfg.footstepVolume * (1.f - R.wo.audioDuck) : 0.f);
+    if (!fs || !g_cfg.wetFootsteps) { R.stepHave = false; return; }
     const GameState& gs = R.gs;
     if (!gs.playerValid || IsSuppressed(gs) || IsPausedUI(gs) || dt <= 0.f) { R.stepHave = false; return; }
     float3 p = gs.playerPos;
@@ -1356,6 +1356,12 @@ static void EndFrame() {
 }
 
 void RenderSetDebugView(int v) { R.debugView = v < 0 || v > 2 ? 0 : v; Log("debug view %d", R.debugView); }
+void RenderLogStatus() {
+    char state[512];
+    Log("cmd: status %s | openness=%.3f raw=%.3f depth=%d scene=%d readbackPending=%d",
+        g_weather.DescribeState(state, sizeof state), R.openness, R.opennessRaw,
+        R.linSRV != nullptr, !R.usePresentMode, R.openPending);
+}
 
 // Test tool: the finished frame (HUD included) as a 24-bit BMP. Stalls for one readback; only on request.
 static void CaptureBackbuffer(const std::wstring& path) {

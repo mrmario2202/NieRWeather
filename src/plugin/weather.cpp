@@ -130,8 +130,8 @@ void WeatherSystem::CyclePreviewZone() {
 }
 
 const char* WeatherSystem::DescribeState(char* buf, size_t n) const {
-    snprintf(buf, n, "kind=%d shown=%d level=%.2f left=%.0fs nextRoll=%.0fs zone=%s suppress=%.2f pause=%.2f swell=%.2f gust=%.2f",
-             (int)kind_, (int)shownKind_, eventLevel_, eventLeft_, nextCheck_, ZoneName(zone_), suppress_, pauseVis_, swell_, gust_);
+    snprintf(buf, n, "kind=%d shown=%d level=%.2f left=%.0fs nextRoll=%.0fs zone=%s suppress=%.2f pause=%.2f swell=%.2f gust=%.2f wet=%.2f snow=%.2f",
+             (int)kind_, (int)shownKind_, eventLevel_, eventLeft_, nextCheck_, ZoneName(zone_), suppress_, pauseVis_, swell_, gust_, wetAccum_, snowAccum_);
     return buf;
 }
 
@@ -237,12 +237,27 @@ WeatherOutput WeatherSystem::Update(const GameState& gs, float dt, float opennes
         out.look.windX = (wx * c - wz * s) * wm;
         out.look.windZ = (wx * s + wz * c) * wm;
     }
-    // ground wetness accumulates while it rains and dries slowly afterwards (frozen while paused)
+    // Evolve the surface weather in each zone, even while elsewhere. A global
+    // event has a local look: a City snowstorm must not carry snow to the Desert,
+    // and returning to the City should find its own wet/snow state still there.
     if (!paused) {
-        float wetTarget = smooth01(eventLevel_) * ZoneLook(lookZone, shownKind_).wet;
         float quick = testEvent_ ? 0.15f : 1.f;   // hotkey-forced events build/dry fast for testing
-        wetAccum_ = approach(wetAccum_, wetTarget, dt, (wetTarget > wetAccum_ ? 50.f : 150.f) * quick);
+        float quickS = testEvent_ ? 0.12f : 1.f;
+        for (int z = 1; z < Zone_Count; ++z) {
+            Look local = g_cfg.zoneEnabled[z] ? ZoneLook(z, shownKind_) : Look{};
+            float wetTarget = smooth01(eventLevel_) * local.wet;
+            float snowTarget = smooth01(eventLevel_) * (local.snow > 0.f ? 1.f : 0.f);
+            auto& surface = surfaces_[z];
+            surface.wet = approach(surface.wet, wetTarget, dt, (wetTarget > surface.wet ? 50.f : 150.f) * quick);
+            float nextSnow = approach(surface.snow, snowTarget, dt, (snowTarget < surface.snow ? 200.f : 150.f) * quickS);
+            // Meltwater wets the exposed ground; it then dries through the same reservoir as rain.
+            surface.wet = clamp01(surface.wet + fmaxf(surface.snow - nextSnow, 0.f) * 0.8f);
+            surface.snow = nextSnow;
+        }
     }
+    wetAccum_ = surfaces_[lookZone].wet;
+    snowAccum_ = surfaces_[lookZone].snow;
+    snowMelting_ = smooth01(eventLevel_) * (ZoneLook(lookZone, shownKind_).snow > 0.f ? 1.f : 0.f) < snowAccum_;
     out.groundWet = wetAccum_ * suppress_;
     // after the rain: a thin mist hangs low over the wet ground while it dries
     float residual = clamp01(out.groundWet - level);
@@ -321,13 +336,7 @@ WeatherOutput WeatherSystem::Update(const GameState& gs, float dt, float opennes
     if (out.boltIntensity > 0.001f || out.flash > 0.001f) out.active = true;
     out.boltX = boltX_; out.boltY = boltY_; out.boltZ = boltZ_; out.boltSeed = boltSeed_; out.boltDist = boltDist_; out.boltDebug = lastStrikeForced_;
 
-    // snow cover: builds up slowly while it snows, melts afterwards (leaving the ground wet)
-    if (!paused) {
-        float snowTarget = smooth01(eventLevel_) * (ZoneLook(lookZone, shownKind_).snow > 0.f ? 1.f : 0.f);
-        float quickS = testEvent_ ? 0.12f : 1.f;   // hotkey-forced events: fast, for testing
-        snowMelting_ = snowTarget < snowAccum_;
-        snowAccum_ = approach(snowAccum_, snowTarget, dt, (snowMelting_ ? 200.f : 150.f) * quickS);
-    }
+    // Snow cover comes from this zone's bank, not the last area the player visited.
     out.snowCover = snowAccum_ * suppress_;
     out.snowMelting = snowMelting_;
     if (out.snowCover > 0.01f) out.active = true;

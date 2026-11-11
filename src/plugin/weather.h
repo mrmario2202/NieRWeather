@@ -70,6 +70,8 @@ private:
     int previewZone_ = -1;
     float wetAccum_ = 0;
     float snowAccum_ = 0;
+    struct SurfaceState { float wet = 0, snow = 0; };
+    SurfaceState surfaces_[Zone_Count] = {}; // world surfaces stay with their zone, never travel with the player
     bool snowMelting_ = false;
     float strikeT_ = -1.f, strikePeak_ = 0.f, strikeHold_ = 0.f;
     bool boltVisible_ = false;
