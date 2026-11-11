@@ -3,6 +3,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
+#include <cstring>
+#include <cwchar>
 
 namespace nw { Config g_cfg; }
 using namespace nw;
@@ -112,9 +114,9 @@ int main() {
     check(ZoneLook(Zone_Desert,EventKind::None).snow==0,"fixed regional look never creates clear-weather precipitation");
     const wchar_t *place=nullptr,*body=nullptr;
     AlertText(Zone_Desert,EventKind::Normal,&place,&body);
-    check(wcsstr(body,L"Snowfall")!=nullptr,"Desert snow announcement names actual configured look");
+    check(std::wcsstr(body,L"Snowfall")!=nullptr,"Desert snow announcement names actual configured look");
     AlertText(Zone_Desert,EventKind::Normal,&place,&body,AlertPhase::Cleared);
-    check(wcsstr(body,L"Snow cover may remain")!=nullptr,"clearing does not claim ground snow disappeared");
+    check(std::wcsstr(body,L"Snow cover may remain")!=nullptr,"clearing does not claim ground snow disappeared");
     g_cfg.zoneEnabled[Zone_Desert]=false;
     WeatherSystem blocked; blocked.Init(); blocked.Force(EventKind::Snow);
     auto blockedSnow=tick(blocked,desert,100);
@@ -130,6 +132,18 @@ int main() {
     check(phases[0]==1 && phases[1]==1 && phases[2]==1,"natural lifecycle emits each phase once");
     WeatherSystem hiddenEnd; hiddenEnd.Init(); tick(hiddenEnd,gs,350); tick(hiddenEnd,cutscene,4000);
     for(int i=0;i<20;++i) check(!hiddenEnd.Update(gs,.1f,1).announce,"no stale all-clear after event ends hidden");
+    WeatherSystem hiddenShort; hiddenShort.Init(); tick(hiddenShort,gs,350);
+    bool endedHidden=false;
+    for(int i=0;i<4000;++i) {
+        hiddenShort.Update(cutscene,.1f,1);
+        char description[256]; hiddenShort.DescribeState(description,sizeof(description));
+        if(std::strstr(description,"kind=0 ")==description) {endedHidden=true;break;}
+    }
+    check(endedHidden,"fixture reaches hidden ending before fade completes");
+    for(int i=0;i<140;++i) {
+        auto v=hiddenShort.Update(gs,.1f,1);
+        check(!v.announce || v.announcePhase!=AlertPhase::Cleared,"returning during fade cannot resurrect hidden ending alert");
+    }
     g_cfg.lifecycleAnnouncements=false;
     WeatherSystem startOnly; startOnly.Init(); int follows=0;
     for(int i=0;i<1350;++i) {auto v=startOnly.Update(gs,.1f,1); if(v.announce && v.announcePhase!=AlertPhase::Approaching)++follows;}

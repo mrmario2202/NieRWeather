@@ -444,7 +444,7 @@ WeatherOutput WeatherSystem::Update(const GameState& gs, float dt, float opennes
             eventAge_ += dt;
             if (eventLeft_ <= 0.f || eventAge_ > 3.f * eventDur_) {
                 Log("weather: event END (fading out over %.0f s)", fadeSec_);
-                clearedKind_ = seenEvent_ && !testEvent_ ? kind_ : EventKind::None;
+                clearedKind_ = seenEvent_ && !testEvent_ && !suppressed ? kind_ : EventKind::None;
                 clearedWait_ = 0;
                 kind_ = EventKind::None;
             }
