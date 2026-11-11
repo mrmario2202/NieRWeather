@@ -50,7 +50,7 @@ Both default to `1` and apply live; thunder is retained. `[Schedule] FirstCheckS
 the first weather roll instead of the usual shorter first wait. Invalid numbers use bounded defaults, with dot
 decimals accepted independently of the game's locale.
 
-Two optional graphics controls apply live: `PuddleReflections=0` keeps inexpensive sky-colour reflections instead
+Optional graphics controls apply live: `PuddleReflections=0` keeps inexpensive sky-colour reflections instead
 of tracing screen-space reflections; `SurfaceOcclusion=1` uses more precise visible-roof checks for wetness, puddles
 and snow. Surface occlusion costs extra GPU time and cannot detect off-screen roofs. Defaults are reflections on
 and precise surface occlusion off.
@@ -61,10 +61,13 @@ in each direction (only things further than 6 m away, graded like the weather), 
 reset on a zone change or fast travel. Puddle reflections that leave the screen read from it instead of a flat overcast
 colour, so lights and bright sky you just looked at keep shining in the water. Directions never seen fall back to the
 overcast colour, and nearby objects reflect slightly off-position (ripples hide it).
+`ReflectionMemory=0` disables this memory while retaining screen-space reflections. `PuddleReflections=0`
+disables both scene-reflection paths and the memory update pass, keeping the sky-colour fallback.
 
 Resolution mods and scaling: the scene and depth buffers are recognised by aspect ratio (0.4x to 4x the window
-width), not by matching the window size, so internal render resolutions that differ from the window (Special K / FAR
-resolution scaling, supersampling) keep the weather drawn before the HUD.
+width), not by matching the window size. Windowless tests cover half- and double-resolution recognition and actual
+half-resolution depth selection. Full Special K / FAR compatibility is unverified: the initial Special K run timed
+out while loading. ReShade reached scene injection, but the visual comparison reported differences requiring review.
 
 The weather sound follows the game's own volume sliders: Master x Environment for rain, wind and thunder, Master x
 Sound Effects for wet footsteps and the alert ring (`FollowGameVolume=1`; `Volume` still scales the result).

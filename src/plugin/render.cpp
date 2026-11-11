@@ -865,7 +865,7 @@ static void RenderWeather(ID3D11RenderTargetView* targetRTV, ID3D11Texture2D* ta
     }
 
     // 1b) reflection memory: forget it after a zone change or a jump (fast travel), then fill in from this view
-    if (R.envRTV && R.psEnv && depthOk && !R.envOff && g_cfg.reflectionMemory) {
+    if (R.envRTV && R.blendEnv && R.psEnv && depthOk && !R.envOff && g_cfg.reflectionMemory && g_cfg.puddleReflections) {
         float dx = gs.camPos.x - R.envCam[0], dy = gs.camPos.y - R.envCam[1], dz = gs.camPos.z - R.envCam[2];
         if (wo.zone != R.envZone || dx * dx + dy * dy + dz * dz > 50.f * 50.f) {
             const float clear[4] = {0, 0, 0, 0};

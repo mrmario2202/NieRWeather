@@ -123,6 +123,87 @@ int main() {
     }
     printf("PASS: WARP SurfaceOcclusion; sheltered=%u open=%u roof=%u mean lift=%.6f open max delta=%.8f\n",
         sheltered,open,roof,delta/sheltered,maxOpen);
+    // Exercise the production memory update/blend, then its fallback composition.
+    // Uniform scene and fallback colours make any double attenuation unambiguous.
+    f.windOff[1]=f.windOff[3]=0;
+    std::fill(depth.begin(),depth.end(),0.002f); // distant geometry (20 m)
+    R.ctx->UpdateSubresource(inputs[1],0,nullptr,depth.data(),N*sizeof(float),0);
+    const float zero[4]={};
+    auto upload=[&]() { D3D11_MAPPED_SUBRESOURCE m;
+        check(SUCCEEDED(R.ctx->Map(R.cb,0,D3D11_MAP_WRITE_DISCARD,0,&m)),"memory constants");
+        memcpy(m.pData,&f,sizeof(f)); R.ctx->Unmap(R.cb,0); };
+    auto read=[&](ID3D11Texture2D* source) {
+        R.ctx->OMSetRenderTargets(0,nullptr,nullptr);
+        R.ctx->CopyResource(staging,source); R.ctx->Flush();
+        D3D11_MAPPED_SUBRESOURCE m; HRESULT hr; ULONGLONG start=GetTickCount64();
+        do { hr=R.ctx->Map(staging,0,D3D11_MAP_READ,D3D11_MAP_FLAG_DO_NOT_WAIT,&m);
+            if (hr!=DXGI_ERROR_WAS_STILL_DRAWING) break; Sleep(1);
+        } while(GetTickCount64()-start<10000);
+        check(SUCCEEDED(hr),"memory readback within 10 seconds");
+        std::vector<Pixel> out(N*N);
+        for(UINT y=0;y<N;++y) memcpy(&out[y*N],(char*)m.pData+y*m.RowPitch,N*sizeof(Pixel));
+        R.ctx->Unmap(staging,0); return out;
+    };
+    auto update=[&](int frames) {
+        upload(); R.ctx->OMSetRenderTargets(1,&rtv,nullptr);
+        R.ctx->OMSetBlendState(R.blendEnv,nullptr,~0u); R.ctx->PSSetShader(R.psEnv,nullptr,0);
+        for(int i=0;i<frames;++i) R.ctx->Draw(3,0);
+        return read(target);
+    };
+    R.ctx->ClearRenderTargetView(rtv,zero);
+    auto first=update(1);
+    unsigned seen=0,unseen=0;
+    for(auto p:first) {
+        check(std::isfinite(p.r)&&std::isfinite(p.a),"finite remembered pixels");
+        if(p.a>0.01f) { ++seen; check(fabsf(p.a-.12f)<1e-5f && fabsf(p.r-.06f)<1e-5f,"first observation stores premultiplied colour"); }
+        else { ++unseen; check(p.r==0 && p.a==0,"unseen directions stay empty"); }
+    }
+    check(seen>100 && unseen>100,"fixture includes observed and hidden directions");
+    // Copy the actual first-observation texture to an SRV, then call the same
+    // fallback function used by PS_Atmosphere, avoiding unrelated puddle noise.
+    auto* memory=texture(DXGI_FORMAT_R32G32B32A32_FLOAT,D3D11_BIND_SHADER_RESOURCE,nullptr,0);
+    R.ctx->CopyResource(memory,target);
+    ID3D11ShaderResourceView* memorySRV=nullptr;
+    check(SUCCEEDED(R.dev->CreateShaderResourceView(memory,nullptr,&memorySRV)),"memory SRV");
+    std::string probe=std::string(kShaderSource)+
+        "\nfloat4 PS_MemoryProbe(FsOut i):SV_Target { return float4(ReflectionFallback(EnvDir(i.uv),float3(.5,.5,.5)),1); }\n";
+    auto* code=Compile(probe.c_str(),probe.size(),"PS_MemoryProbe","ps_5_0");
+    check(code!=nullptr,"compile production fallback probe");
+    ID3D11PixelShader* probePS=nullptr;
+    check(SUCCEEDED(R.dev->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&probePS)),"fallback probe shader");
+    code->Release();
+    auto probeFallback=[&]() {
+        upload(); R.ctx->PSSetShaderResources(3,1,&memorySRV);
+        R.ctx->OMSetRenderTargets(1,&rtv,nullptr);
+        R.ctx->OMSetBlendState(R.blendOff,nullptr,~0u); R.ctx->PSSetShader(probePS,nullptr,0); R.ctx->Draw(3,0);
+        auto out=read(target); ID3D11ShaderResourceView* none=nullptr; R.ctx->PSSetShaderResources(3,1,&none);
+        for(auto p:out) check(fabsf(p.r-.5f)<1e-4f && fabsf(p.g-.5f)<1e-4f && fabsf(p.b-.5f)<1e-4f,
+            "fallback retains matching scene brightness at any confidence");
+    };
+    probeFallback();
+    // A conspicuous stored light must not affect the sky-only quality setting.
+    std::vector<Pixel> bright(N*N,{4,2,1,1});
+    R.ctx->UpdateSubresource(memory,0,nullptr,bright.data(),N*sizeof(Pixel),0);
+    f.windOff[3]=1; probeFallback(); f.windOff[3]=0;
+    R.ctx->ClearRenderTargetView(rtv,zero);
+    auto settled=update(20);
+    for(UINT i=0;i<N*N;++i) if(first[i].a>.01f) {
+        check(settled[i].a>.92f && fabsf(settled[i].r/settled[i].a-.5f)<1e-4f,"confidence converges without colour drift");
+    }
+    // Nearby subjects cannot overwrite surroundings. Existing memory survives rejection.
+    std::fill(depth.begin(),depth.end(),0.0003f);
+    R.ctx->UpdateSubresource(inputs[1],0,nullptr,depth.data(),N*sizeof(float),0);
+    auto retained=update(1);
+    check(memcmp(retained.data(),settled.data(),N*N*sizeof(Pixel))==0,"nearby geometry leaves memory unchanged");
+    R.ctx->ClearRenderTargetView(rtv,zero); auto rejected=update(1);
+    for(auto p:rejected) check(p.a==0,"nearby subjects excluded from empty memory");
+    std::fill(depth.begin(),depth.end(),0.f); // sky is accepted despite cleared depth
+    R.ctx->UpdateSubresource(inputs[1],0,nullptr,depth.data(),N*sizeof(float),0);
+    auto sky=update(1); unsigned skySeen=0;
+    for(auto p:sky) if(p.a>.01f) ++skySeen;
+    check(skySeen==seen,"sky directions remembered");
+    printf("PASS: WARP reflection memory; seen=%u hidden=%u; confidence, colour, sky-only and near rejection\n",seen,unseen);
+    probePS->Release(); memorySRV->Release(); memory->Release();
     R.ctx->ClearState(); R.ctx->Flush();
     for (int i=0;i<3;++i) { srv[i]->Release(); inputs[i]->Release(); }
     staging->Release(); rtv->Release(); target->Release();

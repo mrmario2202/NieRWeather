@@ -20,7 +20,11 @@ int main() {
     check(SUCCEEDED(create(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0,
         D3D11_SDK_VERSION, &R.dev, &level, &R.ctx)), "create windowless WARP device");
     g_cfg.logFrameStructure = false;
-    R.bbDesc.Width = R.bbDesc.Height = 16;
+    R.bbDesc.Width = 1920; R.bbDesc.Height = 1080;
+    check(SceneSized(960,540) && SceneSized(3840,2160), "internal half and double resolution qualify");
+    check(!SceneSized(1024,1024) && !SceneSized(640,360) && !SceneSized(8000,4500), "shadow and out-of-range buffers rejected");
+    // Use an actual half-resolution scene below, including frame-end selection and linear depth.
+    R.bbDesc.Width = R.bbDesc.Height = 32;
     auto* depth = texture(DXGI_FORMAT_D24_UNORM_S8_UINT, D3D11_BIND_DEPTH_STENCIL);
     ULONG base = refs(depth);
     R.curDSV = depth; OnDraw();

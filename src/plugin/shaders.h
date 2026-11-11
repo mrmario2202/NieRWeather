@@ -318,6 +318,14 @@ float2 EnvUV(float3 d)
     d = normalize(float3(d.x, max(d.y, 0.0), d.z));
     return d.xz / (1 + d.y) * 0.5 + 0.5;
 }
+float3 ReflectionFallback(float3 direction, float3 overcast)
+{
+    if (gWindOff.w > 0.5) return overcast; // sky-only quality setting
+    float4 env = gEnv.SampleLevel(gLinear, EnvUV(direction), 0);
+    // The update blend stores premultiplied colour and accumulated coverage.
+    // Recover colour before using coverage as confidence, rather than darkening it twice.
+    return lerp(overcast, env.rgb / max(env.a, 1e-4), saturate(env.a * 1.2));
+}
 float4 PS_EnvUpdate(FsOut i) : SV_Target
 {
     float2 p = i.uv * 2 - 1;
@@ -448,8 +456,7 @@ float4 PS_Atmosphere(FsOut i) : SV_Target
                     float4 hit = 0;
                     if (gWindOff.w < 0.5) hit = TraceReflection(p, R);
                     // off screen: what the camera saw earlier in that direction, else the overcast sky
-                    float4 env = gEnv.SampleLevel(gLinear, EnvUV(R), 0);
-                    float3 miss = lerp(overcast, env.rgb, saturate(env.a * 1.2));
+                    float3 miss = ReflectionFallback(R, overcast);
                     float3 refl = lerp(miss * (1 + flash * 2.0), hit.rgb, hit.w);
                     c = lerp(c, refl, saturate(fres * reflAmt * 0.9));
                 }
