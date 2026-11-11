@@ -6,7 +6,7 @@ $out = Join-Path $root 'build'
 New-Item -ItemType Directory -Force $out | Out-Null
 $results = @()
 $failed = $false
-$checks = @('check_config','check_weather','check_devtools','check_audio','check_audio_mix')
+$checks = @('check_config','check_weather','check_devtools','check_game_state','check_render_resources','check_audio','check_audio_mix')
 if ($IncludeDevice) { $checks += 'check_audio_recovery' }
 foreach ($check in $checks) {
     $start = Get-Date

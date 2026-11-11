@@ -58,6 +58,9 @@ float4x4 Mul(const float4x4& a, const float4x4& b) {
 }
 
 bool Invert(const float4x4& src, float4x4* out) {
+    for (int i = 0; i < 4; ++i)
+        for (int j = 0; j < 4; ++j)
+            if (!std::isfinite(src.m[i][j])) return false;
     // Gauss-Jordan with partial pivoting (double precision for stability)
     double a[4][8];
     for (int i = 0; i < 4; ++i)
@@ -79,7 +82,11 @@ bool Invert(const float4x4& src, float4x4* out) {
         }
     }
     for (int i = 0; i < 4; ++i)
-        for (int j = 0; j < 4; ++j) out->m[i][j] = (float)a[i][j + 4];
+        for (int j = 0; j < 4; ++j) {
+            float v = (float)a[i][j + 4];
+            if (!std::isfinite(v)) return false;
+            out->m[i][j] = v;
+        }
     return true;
 }
 

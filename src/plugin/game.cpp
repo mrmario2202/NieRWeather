@@ -157,7 +157,9 @@ static void ReadCamera(GameState* s) {
         memcpy(&s->viewProj, cam + 0x80, 64);
         float4x4 vp = Mul(s->view, s->proj);
         float4x4 inv;
-        if (Finite(s->view) && Finite(s->proj) && MatNear(vp, s->viewProj) && Invert(s->view, &inv)) {
+        if (Finite(s->view) && Finite(s->proj) && Finite(s->viewProj) && Finite(vp) &&
+            fabsf(s->proj.m[0][0]) > 1e-6f && fabsf(s->proj.m[1][1]) > 1e-6f &&
+            MatNear(vp, s->viewProj) && Invert(s->view, &inv)) {
             s->cameraValid = true;
             s->camPos = {inv.m[3][0], inv.m[3][1], inv.m[3][2]};
             // depth: view distance w = z*P23, device depth d = P22/P23 + P32/w. The game uses a right-handed,

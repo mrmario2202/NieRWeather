@@ -87,7 +87,7 @@ struct Renderer {
     int sceneFrames = 0;
 
     // linear depth candidate: screen-sized R32_FLOAT target drawn with the scene depth (the game's depth pre-pass)
-    ID3D11Resource* linCand = nullptr;
+    ID3D11Resource* linCand = nullptr;            // retained until EndFrame/resize, even if the game unbinds/releases it
     int linCandDraws = 0;
     ID3D11Texture2D* linTex = nullptr;              // AddRef'd
     ID3D11ShaderResourceView* linSRV = nullptr;
@@ -200,10 +200,11 @@ static void ReleaseSizeDependent() {
     SafeRelease(R.linSRV);
     SafeRelease(R.linCopy);
     SafeRelease(R.linTex);
-    R.linCand = nullptr;
+    SafeRelease(R.linCand);
     SafeRelease(R.depthSRV);
     SafeRelease(R.depthCopy);
     SafeRelease(R.depthTex);
+    for (int i = 0; i < R.dsvCountN; ++i) SafeRelease(R.dsvCounts[i].res);
     R.dsvCountN = 0;
     R.curRT0 = R.curDSV = nullptr;
 }
@@ -438,7 +439,7 @@ static void ChooseDepth(ID3D11Resource* res) {
     SafeRelease(R.linSRV);
     SafeRelease(R.linCopy);
     SafeRelease(R.linTex);
-    R.linCand = nullptr;
+    SafeRelease(R.linCand);
     R.linCandDraws = 0;
     R.noLinFrames = 0;
     SafeRelease(R.depthSRV);
@@ -934,7 +935,10 @@ static void OnBind(UINT n, ID3D11RenderTargetView* const* rtvs, ID3D11DepthStenc
             bool half = (d.Width == R.bbDesc.Width / 2 || d.Width == (R.bbDesc.Width + 1) / 2) &&
                         (d.Height == R.bbDesc.Height / 2 || d.Height == (R.bbDesc.Height + 1) / 2);
             if (screen && ds && ds == R.depthTex && d.Format == DXGI_FORMAT_R32_FLOAT && d.SampleDesc.Count == 1) {
-                if (R.linCand != rt0) { R.linCand = rt0; R.linCandDraws = 0; }
+                if (R.linCand != rt0) {
+                    SafeRelease(R.linCand);
+                    R.linCand = rt0; R.linCand->AddRef(); R.linCandDraws = 0;
+                }
             }
             if (screen && ds && ds == R.depthTex && IsFloatColor(d.Format) && d.SampleDesc.Count == 1) {
                 if (R.sceneDSV != dsv) {
@@ -991,6 +995,7 @@ static void OnDraw() {
                 screen = d.Width == R.bbDesc.Width && d.Height == R.bbDesc.Height;
                 t->Release();
             }
+            R.curDSV->AddRef(); // EndFrame dereferences it after this binding may have gone away
             R.dsvCounts[R.dsvCountN++] = {R.curDSV, nullptr, 1, screen};
         }
     }
@@ -1347,6 +1352,8 @@ static void EndFrame() {
     for (int i = 0; i < R.dsvCountN; ++i)
         if (R.dsvCounts[i].screenSized && (best < 0 || R.dsvCounts[i].draws > R.dsvCounts[best].draws)) best = i;
     if (best >= 0 && R.dsvCounts[best].draws > 50) ChooseDepth(R.dsvCounts[best].res);
+    SafeRelease(R.linCand);
+    for (int i = 0; i < R.dsvCountN; ++i) SafeRelease(R.dsvCounts[i].res);
     R.dsvCountN = 0;
     R.injectedThisFrame = false;
     R.sceneBoundThisFrame = false;
