@@ -95,3 +95,9 @@ mute and clear transitions, and exports `build/sheltered_storm.wav` (6 s outdoor
 6 s returning outside, then clearing). `tools/check_audio_recovery.ps1` exercises real XAudio2 in a separate muted
 process: fault recovery, synth retention, queued output, retry exhaustion and shutdown during backoff. It requires an
 available Windows output device and does not control the game. These checks do not replace in-game listening.
+
+Live audio capture: `tools/check_live_audio.ps1` waits for the scripted boot, captures 12-second speaker-loopback
+recordings for rain, storm, pause menu and clear weather under `build/audio_live_*.wav`, and restores normal zone
+selection/clear weather afterwards. Requires Python `soundcard`, `numpy` and `scipy`. It records the default
+speaker output (including game music and other system playback), never the physical microphone. Each capture
+has a JSON report with RMS, peak and clipped-sample count. Signal checks cannot judge the subjective sound.
