@@ -9,6 +9,7 @@ enum class DrawMode { Auto = 0, BeforeUI = 1, Present = 2 };
 struct Config {
     // [General]
     bool enabled = true;
+    bool persistWeather = true;  // separate mod checkpoint; never writes game saves
     float volume = 0.8f;          // 0..2
     DrawMode drawMode = DrawMode::Auto;
     bool hotkeys = true;          // F9 cycle forced weather, F10 clear, F11 debug view
@@ -41,7 +42,10 @@ struct Config {
     float footstepVolume = 1.0f;
     bool announcements = true;     // ring + HUD message when weather starts
     bool followGameVolume = true;  // scale by the game's Master x Environment (weather) / Sound Effects (steps, ring)
-    float announcementVolume = 1.0f;
+    float announcementVolume = 1.0f; // independent ring volume; 0 mutes only the ring
+    float announcementScale = 1.0f; // 0.65..1.5, relative to resolution scaling
+    float announcementX = 0.035f, announcementY = 0.19f; // screen fractions, 0..1
+    float announcementDuration = 5.5f; // hold seconds, 1..20 (plus reveal/fade)
     bool characterWetness = true; // soak 2B/partner in rain via the game's wet system
 
     // [Debug]

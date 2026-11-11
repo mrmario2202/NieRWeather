@@ -1,9 +1,9 @@
-﻿# NieRWeather
+# NieRWeather
 
 Occasional, zone-specific weather for NieR:Automata (Steam, 2026 build 25901062), with procedural ambient sound.
 Purely visual: no gameplay changes.
 
-Version 0.2 adds stronger device recovery, local surface weather and safer development/installation tools.
+Version 0.3 adds weather persistence and customizable announcement placement, size and duration.
 
 | Zone | Weather | Sound |
 |---|---|---|
@@ -78,6 +78,22 @@ plays and a small panel slides in on the left of the screen, e.g. "WEATHER ALERT
 approaching. Lightning activity confirmed." It stays about 6 seconds and waits through menus. `[General]
 Announcements=0` turns it off; `AnnouncementVolume` sets the ring's volume relative to `Volume`.
 
+Announcement settings apply live under `[General]`. `AnnouncementScale` scales the card and fonts (0.65-1.5,
+default 1). `AnnouncementX` and `AnnouncementY` place its top-left corner as fractions of the screen (0-1,
+defaults 0.035 and 0.19); the card is clamped to fit on screen. `AnnouncementDuration` is the hold time (1-20 seconds,
+default 5.5), plus the short reveal and fade. `AnnouncementVolume=0` mutes only the ring. Disabling announcements
+also clears an existing panel; turning them back on does not replay that alert.
+
+Weather persistence is on by default (`[General] PersistWeather=1`). A separate `NieRWeather.state` beside the DLL
+keeps the natural event, its remaining time/fade, next-roll timer, and each area's wetness and snow. It checkpoints
+every ten seconds of unpaused loaded-world play and when the event changes, so quitting can lose up to ten seconds.
+Time does not advance while the game is closed or before the restored world loads. The file is shared across save
+slots in that game installation; it never edits game saves. Restoring an event does not repeat its announcement.
+Manually/debug-forced weather, previews and frozen screenshot tests do not overwrite the ordinary checkpoint.
+`PersistWeather=0` disables loading/writing; it leaves the existing file in place. To start fresh, close the game
+and remove `NieRWeather.state`. Invalid, damaged or incompatible checkpoints are ignored safely. A configured
+`ForceWeather` override takes precedence over restoring the checkpoint.
+
 Wetness and snow stay with their area. Traveling from snowy City Ruins to the Desert does not bring snow or puddles
 along; the City keeps developing or drying its own surfaces while you are away. Melting snow leaves wet ground.
 
@@ -146,7 +162,7 @@ Third-party: MinHook (BSD-2), see `src/third_party/minhook/LICENSE.txt`.
 `tools/install.ps1` rebuilds and installs only while the game is closed, keeps a rollback DLL/settings copy, preserves
 the existing INI and verifies its hash. The installation receipt is `build/install-receipt.json`.
 `tools/check.ps1 [-IncludeDevice]` runs one bounded validation pass and saves reports under `build/`.
-`tools/package.ps1` requires a clean committed checkout, rebuilds it and creates `dist/NieRWeather-0.2.0.zip` with
+`tools/package.ps1` requires a clean committed checkout, rebuilds it and creates `dist/NieRWeather-0.3.0.zip` with
 a source commit/DLL hash manifest. A passing validation fingerprint must match the current source/tests/tools;
 stale results are refused. Packages contain no personal settings, logs or saves.
 

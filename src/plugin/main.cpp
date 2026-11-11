@@ -9,7 +9,7 @@
 #include "weather.h"
 #include <string>
 
-#define NIERWEATHER_VERSION "0.2.0"
+#define NIERWEATHER_VERSION "0.3.0"
 
 namespace nw {
 
@@ -45,6 +45,7 @@ static DWORD WINAPI InitThread(LPVOID) {
 
     if (!GameInit()) return 0;
     g_weather.Init();
+    g_weather.ConfigurePersistence(std::wstring(PluginDir()) + L"NieRWeather.state");
     if (!WaitForGameWindow(180000)) { Log("game window not found - weather disabled"); return 0; }
     Log("game window visible; waiting for the game to finish creating its device");
     Sleep(6000);

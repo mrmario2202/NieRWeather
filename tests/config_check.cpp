@@ -47,7 +47,9 @@ static void Run() {
     const size_t n = fread(text, 1, sizeof(text) - 1, f);
     fclose(f);
     const std::string generated(text, n);
-    for (const char* key : {"FirstCheckSooner=1", "LightningFlashes=1", "LightningBolts=1"})
+    for (const char* key : {"FirstCheckSooner=1", "LightningFlashes=1", "LightningBolts=1",
+                            "PersistWeather=1", "AnnouncementScale=1.0", "AnnouncementX=0.035",
+                            "AnnouncementY=0.19", "AnnouncementDuration=5.5", "AnnouncementVolume=1.0"})
         Check(generated.find(key) != std::string::npos, "generated INI contains new keys");
 
     Load("");
@@ -81,6 +83,39 @@ static void Run() {
     nw::WriteDefaultConfigIfMissing();
     nw::LoadConfig();
     Check(!g_cfg.lightningBolts, "default generation preserves existing INI");
+
+    Load("");
+    Check(g_cfg.persistWeather && g_cfg.announcements && g_cfg.announcementScale == 1.f &&
+          g_cfg.announcementX == .035f && g_cfg.announcementY == .19f &&
+          g_cfg.announcementDuration == 5.5f && g_cfg.announcementVolume == 1.f,
+          "announcement and persistence defaults");
+    for (const char* value : {"", " ; empty", "garbage", "1junk", "nan", "NaN", "inf", "-inf", "1e999", "1,5"}) {
+        const std::string v(value);
+        Load("[General]\nAnnouncementScale=" + v + "\nAnnouncementX=" + v +
+             "\nAnnouncementY=" + v + "\nAnnouncementDuration=" + v + "\nAnnouncementVolume=" + v + "\n");
+        Check(g_cfg.announcementScale == 1.f && g_cfg.announcementX == .035f &&
+              g_cfg.announcementY == .19f && g_cfg.announcementDuration == 5.5f &&
+              g_cfg.announcementVolume == 1.f, "invalid announcement values use finite defaults");
+    }
+    Load("[General]\nAnnouncements=off\nPersistWeather=off\nAnnouncementVolume=-1\n"
+         "AnnouncementScale=-2\nAnnouncementX=-1\nAnnouncementY=2\nAnnouncementDuration=0\n");
+    Check(!g_cfg.announcements && !g_cfg.persistWeather && g_cfg.announcementVolume == 0.f &&
+          g_cfg.announcementScale == .65f && g_cfg.announcementX == 0.f &&
+          g_cfg.announcementY == 1.f && g_cfg.announcementDuration == 1.f, "announcement lower/clamped bounds");
+    Load("[General]\nAnnouncementVolume=3\nAnnouncementScale=2\nAnnouncementX=2\n"
+         "AnnouncementY=-1\nAnnouncementDuration=21\n");
+    Check(g_cfg.announcements && g_cfg.announcementVolume == 2.f && g_cfg.announcementScale == 1.5f &&
+          g_cfg.announcementX == 1.f && g_cfg.announcementY == 0.f &&
+          g_cfg.announcementDuration == 20.f, "announcement upper/clamped bounds");
+    Load("[General]\nAnnouncementVolume=0\nAnnouncementScale=0.65\nAnnouncementX=0.25 ; x\n"
+         "AnnouncementY=0.75 # y\nAnnouncementDuration=1\n");
+    Check(g_cfg.announcements && g_cfg.announcementVolume == 0.f && g_cfg.announcementScale == .65f &&
+          g_cfg.announcementX == .25f && g_cfg.announcementY == .75f &&
+          g_cfg.announcementDuration == 1.f, "ring mute independent; exact lower endpoints and position");
+    Load("[General]\nAnnouncementVolume=2\nAnnouncementScale=1.5\nAnnouncementX=1\nAnnouncementY=0\nAnnouncementDuration=20\n");
+    Check(g_cfg.announcementVolume == 2.f && g_cfg.announcementScale == 1.5f &&
+          g_cfg.announcementX == 1.f && g_cfg.announcementY == 0.f &&
+          g_cfg.announcementDuration == 20.f, "exact upper endpoints");
 
     // Always exercise a comma C++ locale; also try installed comma C locales.
     const std::locale original = std::locale();

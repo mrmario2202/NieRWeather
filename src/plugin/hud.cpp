@@ -1,4 +1,5 @@
 #include "hud.h"
+#include "config.h"
 #include "hud_shader.h"
 #include <d3dcompiler.h>
 #include <string>
@@ -7,13 +8,14 @@
 namespace nw {
 
 // Timing (seconds): reveal, then hold, then fade
-static constexpr float kReveal = 0.35f, kHold = 5.5f, kFade = 0.6f;
+static constexpr float kReveal = 0.35f, kFade = 0.6f;
 
 static struct {
     std::wstring place, body;
     bool pending = false, active = false;
     float t = 0;
-    UINT texH = 0;   // backbuffer height the panel texture was made for
+    UINT texW = 0, texH = 0; // backbuffer dimensions used for the texture
+    float texScale = 0;
     UINT pw = 0, ph = 0;
     ID3D11Texture2D* tex = nullptr;
     ID3D11ShaderResourceView* srv = nullptr;
@@ -31,20 +33,30 @@ template <class T> static void Rel(T*& p) { if (p) { p->Release(); p = nullptr; 
 
 void HudRelease() {
     Rel(H.srv); Rel(H.tex); Rel(H.vs); Rel(H.ps); Rel(H.cb); Rel(H.blend); Rel(H.rs); Rel(H.ds); Rel(H.samp);
-    H.texH = 0;
+    H.texW = H.texH = 0;
+}
+
+static bool AnnouncementsEnabled() {
+    if (g_cfg.announcements) return true;
+    H.pending = H.active = false;
+    H.t = 0;
+    H.place.clear(); H.body.clear();
+    Rel(H.srv); Rel(H.tex);
+    return false;
 }
 
 void HudShow(const wchar_t* place, const wchar_t* body) {
+    if (!AnnouncementsEnabled()) return;
     H.place = place ? place : L"";
     H.body = body ? body : L"";
     H.pending = true;     // a new message replaces the one on screen
     H.active = true;
     H.t = 0;
     Rel(H.srv); Rel(H.tex);
-    H.texH = 0;
+    H.texW = H.texH = 0;
 }
 
-bool HudActive() { return H.active; }
+bool HudActive() { return AnnouncementsEnabled() && H.active; }
 
 using D3DCompileFn = HRESULT(WINAPI*)(LPCVOID, SIZE_T, LPCSTR, const D3D_SHADER_MACRO*, ID3DInclude*, LPCSTR, LPCSTR,
                                       UINT, UINT, ID3DBlob**, ID3DBlob**);
@@ -94,11 +106,12 @@ static bool CreatePipeline(ID3D11Device* dev) {
 // The panel: warm beige card, dark accent bar on the left, a small-caps header with a square marker, a thin rule,
 // the message, and a row of small squares along the bottom edge. Drawn with GDI at the backbuffer's scale.
 static bool MakePanel(ID3D11Device* dev, UINT screenW, UINT screenH) {
-    float s = screenH / 1080.f;
+    float s = screenH / 1080.f * g_cfg.announcementScale;
     auto S = [&](float v) { return (int)(v * s + 0.5f); };
-    // The card is drawn into a bitmap as wide as the panel may get (60% of the screen); text is measured in that same
+    // The card uses a scaled 60% width budget capped to the actual screen; text is measured in that same
     // ClearType DC (a plain memory DC measures narrower glyphs), then only the used width goes into the texture.
-    const int maxW = (int)(screenW * 0.6f), ph = S(100);
+    const int maxW = (int)fminf((float)screenW, screenW * 0.6f * g_cfg.announcementScale);
+    const int ph = (int)fminf((float)screenH, (float)S(100));
     if (maxW < 64 || ph < 16) return false;
     BITMAPINFO bi = {};
     bi.bmiHeader.biSize = sizeof(bi.bmiHeader);
@@ -171,23 +184,28 @@ static bool MakePanel(ID3D11Device* dev, UINT screenW, UINT screenH) {
 }
 
 void HudDraw(ID3D11Device* dev, ID3D11DeviceContext* ctx, UINT w, UINT h, float dt, bool hidden) {
+    if (!AnnouncementsEnabled()) return;
     if (!H.active || H.failed || !dev || !ctx || w == 0 || h == 0) return;
     if (hidden) return;   // waits through menus / cutscenes; the timer doesn't run
     if (!H.vs && !CreatePipeline(dev)) { H.failed = true; return; }
-    if (!H.srv || H.texH != h) {
+    if (!H.srv || H.texW != w || H.texH != h || H.texScale != g_cfg.announcementScale) {
         Rel(H.srv); Rel(H.tex);
         if (!MakePanel(dev, w, h)) { H.active = false; Log("hud: panel texture failed"); return; }
-        H.texH = h;
+        H.texW = w; H.texH = h; H.texScale = g_cfg.announcementScale;
     }
     if (H.pending) { H.pending = false; Log("hud: showing alert '%ls'", H.body.c_str()); }
-    H.t += dt;
+    H.t += std::isfinite(dt) ? fmaxf(0.f, dt) : 0.f;
+    const float kHold = g_cfg.announcementDuration;
     float t = H.t;
     if (t > kReveal + kHold + kFade) { H.active = false; return; }
     float reveal = fminf(1.f, t / kReveal);
     reveal = reveal * reveal * (3.f - 2.f * reveal);
     float alpha = t < kReveal + kHold ? fminf(1.f, t / 0.12f) : 1.f - (t - kReveal - kHold) / kFade;
     // placement: left side, below the game's health bar; slides in a little while it reveals
-    float px = 0.035f * w - (1.f - reveal) * 24.f * (h / 1080.f), py = 0.19f * h;
+    float px = g_cfg.announcementX * w - (1.f - reveal) * 24.f * (h / 1080.f) * g_cfg.announcementScale;
+    float py = g_cfg.announcementY * h;
+    px = fmaxf(0.f, fminf(px, (float)(w - H.pw)));
+    py = fmaxf(0.f, fminf(py, (float)(h - H.ph)));
     float rect[8] = {px / w * 2.f - 1.f, 1.f - py / h * 2.f, (px + H.pw) / w * 2.f - 1.f, 1.f - (py + H.ph) / h * 2.f,
                      alpha, reveal, 0.f, 0.f};
     D3D11_MAPPED_SUBRESOURCE m;

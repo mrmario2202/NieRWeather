@@ -13,3 +13,5 @@ dist/*.dll
 __pycache__/
 *.wav
 thirdparty/
+*.state
+*.state.tmp

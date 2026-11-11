@@ -20,6 +20,9 @@ static const char* kDefaultIni =
     "\n"
     "[General]\n"
     "Enabled=1\n"
+    "; Keep natural weather in a separate state file, paused across restarts (never game saves).\n"
+    "; Debug-forced weather, preview and freeze are not saved.\n"
+    "PersistWeather=1\n"
     "; Weather sound volume (0.0 - 2.0)\n"
     "Volume=0.8\n"
     "; Also follow the game's own sliders: Master x Environment for weather, Master x Sound Effects for footsteps / alerts\n"
@@ -29,7 +32,14 @@ static const char* kDefaultIni =
     "FootstepVolume=1.0\n"
     "; Announce new weather with an incoming-call ring and a HUD message (volume relative to Volume)\n"
     "Announcements=1\n"
+    "; Ring volume only (0 mutes the ring; 0.0 - 2.0).\n"
     "AnnouncementVolume=1.0\n"
+    "; Card and font scale (0.65 - 1.5); position as screen fractions (0 - 1), clamped to fit.\n"
+    "AnnouncementScale=1.0\n"
+    "AnnouncementX=0.035\n"
+    "AnnouncementY=0.19\n"
+    "; Hold time in seconds (1 - 20), plus the short reveal and fade.\n"
+    "AnnouncementDuration=5.5\n"
     "; Where weather is drawn: Auto (before the HUD if possible), BeforeUI, Present (on top of everything)\n"
     "DrawMode=Auto\n"
     "; F9 = start the next weather type now (rain -> storm -> snow -> clear), F10 = clear weather\n"
@@ -142,6 +152,7 @@ static bool GetB(const char* sec, const char* key, bool def) {
 void LoadConfig() {
     Config c;
     c.enabled = GetB("General", "Enabled", true);
+    c.persistWeather = GetB("General", "PersistWeather", true);
     c.volume = GetF("General", "Volume", 0.8f, 0.f, 2.f);
     c.wetFootsteps = GetB("General", "WetFootsteps", false);
     c.footstepVolume = GetF("General", "FootstepVolume", 1.0f, 0.f, 2.f);
@@ -149,6 +160,10 @@ void LoadConfig() {
     c.followGameVolume = GetB("General", "FollowGameVolume", true);
     c.reflectionMemory = GetB("Visual", "ReflectionMemory", true);
     c.announcementVolume = GetF("General", "AnnouncementVolume", 1.0f, 0.f, 2.f);
+    c.announcementScale = GetF("General", "AnnouncementScale", 1.f, .65f, 1.5f);
+    c.announcementX = GetF("General", "AnnouncementX", .035f, 0.f, 1.f);
+    c.announcementY = GetF("General", "AnnouncementY", .19f, 0.f, 1.f);
+    c.announcementDuration = GetF("General", "AnnouncementDuration", 5.5f, 1.f, 20.f);
     std::string dm = GetStr("General", "DrawMode", "Auto");
     c.drawMode = _stricmp(dm.c_str(), "BeforeUI") == 0 ? DrawMode::BeforeUI
                : _stricmp(dm.c_str(), "Present") == 0 ? DrawMode::Present : DrawMode::Auto;

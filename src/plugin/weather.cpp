@@ -1,10 +1,104 @@
 ﻿#include "weather.h"
 #include "config.h"
 #include <cstring>
+#include <cstddef>
 
 namespace nw {
 
 WeatherSystem g_weather;
+
+namespace {
+// Fixed/versioned checkpoint. All padding is zeroed before hashing/writing.
+struct SavedWeather {
+    uint32_t magic, version, zones, rng, kind, shown;
+    float left, nextCheck, level, fade, age, duration;
+    float wet[Zone_Count], snow[Zone_Count];
+    float swell, gust, veer;
+    uint32_t checksum;
+};
+uint32_t StateHash(const SavedWeather& s) {
+    uint32_t hash = 2166136261u;
+    auto bytes = reinterpret_cast<const unsigned char*>(&s);
+    for (size_t i = 0; i < offsetof(SavedWeather, checksum); ++i) hash = (hash ^ bytes[i]) * 16777619u;
+    return hash;
+}
+bool InRange(float x, float lo, float hi) { return std::isfinite(x) && x >= lo && x <= hi; }
+}
+
+bool WeatherSystem::SaveState(const std::wstring& path) const {
+    // Development forcing/previews must not replace ordinary play's checkpoint.
+    if (testEvent_ || frozen_ || previewZone_ > 0 || path.empty()) return false;
+    SavedWeather s = {};
+    s.magic = 0x5453574Eu; s.version = 1; s.zones = Zone_Count; s.rng = rng_;
+    s.kind = (uint32_t)kind_; s.shown = (uint32_t)shownKind_;
+    s.left = fmaxf(0.f, eventLeft_); s.nextCheck = fmaxf(0.f, nextCheck_); s.level = eventLevel_;
+    s.fade = fadeSec_; s.age = eventAge_; s.duration = eventDur_;
+    for (int z = 0; z < Zone_Count; ++z) { s.wet[z] = surfaces_[z].wet; s.snow[z] = surfaces_[z].snow; }
+    s.swell = swell_; s.gust = gust_; s.veer = veer_;
+    s.checksum = StateHash(s);
+    const std::wstring temporary = path + L".tmp";
+    HANDLE file = CreateFileW(temporary.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return false;
+    DWORD written = 0;
+    bool ok = WriteFile(file, &s, sizeof(s), &written, nullptr) && written == sizeof(s);
+    if (ok) ok = FlushFileBuffers(file) != 0;
+    CloseHandle(file);
+    if (ok) ok = MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+    if (!ok) DeleteFileW(temporary.c_str());
+    return ok;
+}
+
+bool WeatherSystem::LoadState(const std::wstring& path) {
+    HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return false;
+    SavedWeather s = {}; DWORD read = 0; LARGE_INTEGER size = {};
+    bool ok = GetFileSizeEx(file, &size) && size.QuadPart == sizeof(s) &&
+              ReadFile(file, &s, sizeof(s), &read, nullptr) && read == sizeof(s);
+    CloseHandle(file);
+    if (!ok || s.magic != 0x5453574Eu || s.version != 1 || s.zones != Zone_Count || !s.rng ||
+        s.checksum != StateHash(s) || s.kind > 3 || s.shown > 3 ||
+        !InRange(s.left,0,36000) || !InRange(s.nextCheck,0,45000) || !InRange(s.level,0,1) ||
+        !InRange(s.fade,1,600) || !InRange(s.age,0,108001) || !InRange(s.duration,0,36000) ||
+        !InRange(s.swell,0,2) || !InRange(s.gust,0,2.5f) || !InRange(s.veer,-1,1)) return false;
+    if ((s.kind && (!s.shown || s.left <= 0 || s.duration <= 0 || s.kind != s.shown)) ||
+        (!s.shown && s.level > 0)) return false;
+    for (int z = 0; z < Zone_Count; ++z)
+        if (!InRange(s.wet[z],0,1) || !InRange(s.snow[z],0,1)) return false;
+    // Construct a fresh simulation before applying persistent fields. Runtime-only
+    // lightning, audio, previews, announcements and menu/zone suppression are not restored.
+    WeatherSystem restored;
+    restored.persistPath_ = persistPath_;
+    restored.rng_ = s.rng; restored.kind_ = (EventKind)s.kind; restored.shownKind_ = (EventKind)s.shown;
+    restored.eventLeft_ = s.left; restored.nextCheck_ = s.nextCheck; restored.eventLevel_ = s.level;
+    restored.fadeSec_ = s.fade; restored.eventAge_ = s.age; restored.eventDur_ = s.duration;
+    restored.swell_ = restored.swellTarget_ = s.swell;
+    restored.gust_ = restored.gustTarget_ = s.gust;
+    restored.veer_ = restored.veerTarget_ = s.veer;
+    for (int z = 0; z < Zone_Count; ++z) restored.surfaces_[z] = {s.wet[z], s.snow[z]};
+    restored.suppress_ = 0; // re-enter the new view gently, including before world loading completes
+    restored.checkpointKind_ = restored.kind_;
+    restored.restoredWaitingForWorld_ = true;
+    *this = restored;
+    return true;
+}
+
+void WeatherSystem::ConfigurePersistence(const std::wstring& path) {
+    persistPath_ = path;
+    if (g_cfg.persistWeather && !pendingForce_ && GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES)
+        Log("weather: checkpoint %s", LoadState(path) ? "restored" : "invalid/unreadable - using fresh weather");
+    checkpointKind_ = kind_;
+}
+
+void WeatherSystem::Checkpoint(const GameState& gs, float dt) {
+    if (persistPath_.empty() || !g_cfg.persistWeather || !gs.valid || !gs.worldLoaded ||
+        !gs.cameraValid || IsPausedUI(gs) || testEvent_ || frozen_ || previewZone_ > 0) return;
+    persistWait_ -= dt;
+    if (persistWait_ > 0 && kind_ == checkpointKind_) return;
+    checkpointKind_ = kind_;
+    bool ok = SaveState(persistPath_);
+    persistWait_ = ok ? 10.f : 30.f;
+    if (!ok) Log("weather: checkpoint write failed; retrying later");
+}
 
 bool IsPausedUI(const GameState& gs) {
     return (gs.sta0 & (sta::PAUSE | sta::DIALOG_PAUSE | sta::PAUSE_IMAGE_VIEW | sta::PAUSE_CAPTURE)) ||
@@ -138,6 +232,11 @@ const char* WeatherSystem::DescribeState(char* buf, size_t n) const {
 
 WeatherOutput WeatherSystem::Update(const GameState& gs, float dt, float openness) {
     WeatherOutput out;
+    // A restored event must not age/dry while the player sits at the title screen.
+    if (restoredWaitingForWorld_) {
+        if (!gs.valid || !gs.worldLoaded || !gs.cameraValid) { out.audioDuck = 1; return out; }
+        restoredWaitingForWorld_ = false;
+    }
     if (!std::isfinite(dt)) dt = 0.f;
     if (dt > 0.1f) dt = 0.1f;
     if (dt < 0.f) dt = 0.f;
@@ -373,6 +472,7 @@ WeatherOutput WeatherSystem::Update(const GameState& gs, float dt, float opennes
         out.audioIntensity = clamp01(ZoneLook(zone_, shownKind_).audioIntensity * (0.72f + 0.28f * swell_));
         out.audioFade = 8.f;
     }
+    Checkpoint(gs, dt);
     return out;
 }
 

@@ -2,6 +2,7 @@
 #pragma once
 #include "game.h"
 #include "zones.h"
+#include <string>
 
 namespace nw {
 
@@ -34,6 +35,9 @@ struct WeatherOutput {
 class WeatherSystem {
 public:
     void Init();
+    void ConfigurePersistence(const std::wstring& path); // load once; checkpoint eligible play every 10 s
+    bool SaveState(const std::wstring& path) const;
+    bool LoadState(const std::wstring& path); // validated transaction: failure leaves this instance unchanged
     // dt in seconds (real time). openness: 0 = indoors/covered, 1 = open sky.
     WeatherOutput Update(const GameState& gs, float dt, float openness);
 
@@ -51,6 +55,11 @@ public:
     const char* DescribeState(char* buf, size_t n) const;
 
 private:
+    void Checkpoint(const GameState& gs, float dt);
+    std::wstring persistPath_;
+    float persistWait_ = 0;
+    EventKind checkpointKind_ = EventKind::None;
+    bool restoredWaitingForWorld_ = false;
     float Rand01();
     void UpdateDynamics(float dt);   // swell / gust / veer random walks while an event is shown
     void StartEvent(EventKind kind, float durationSec);
