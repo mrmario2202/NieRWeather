@@ -9,7 +9,7 @@
 #include "weather.h"
 #include <string>
 
-#define NIERWEATHER_VERSION "0.3.1"
+#define NIERWEATHER_VERSION "0.4.0"
 
 namespace nw {
 

@@ -5,6 +5,8 @@
 namespace nw {
 
 enum class DrawMode { Auto = 0, BeforeUI = 1, Present = 2 };
+enum class QualityPreset { Custom = 0, Low, Medium, High };
+const char* QualityPresetName(QualityPreset preset);
 
 struct Config {
     // [General]
@@ -31,6 +33,7 @@ struct Config {
     bool zoneEnabled[16] = {true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true};
 
     // [Visual]
+    QualityPreset qualityPreset = QualityPreset::Custom; // presets override the four quality controls below
     float particleDensity = 1.0f; // 0..2
     float atmosphereStrength = 1.0f;
     bool lightningFlashes = true; // storm sky illumination

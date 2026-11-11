@@ -3,7 +3,7 @@
 Occasional, zone-specific weather for NieR:Automata (Steam, 2026 build 25901062), with procedural ambient sound.
 Purely visual: no gameplay changes.
 
-Version 0.3 adds weather persistence and customizable announcement placement, size and duration.
+Version 0.4 adds live graphics quality presets. Weather persistence and customizable announcements are retained.
 
 | Zone | Weather | Sound |
 |---|---|---|
@@ -54,6 +54,18 @@ Optional graphics controls apply live: `PuddleReflections=0` keeps inexpensive s
 of tracing screen-space reflections; `SurfaceOcclusion=1` uses more precise visible-roof checks for wetness, puddles
 and snow. Surface occlusion costs extra GPU time and cannot detect off-screen roofs. Defaults are reflections on
 and precise surface occlusion off.
+
+`[Visual] QualityPreset=Custom` is the default and keeps your individual graphics settings. Change it to `Low`,
+`Medium` or `High` for a bundled setting. Presets override the individual `ParticleDensity`, `PuddleReflections`,
+`ReflectionMemory` and `SurfaceOcclusion` values, including values already present in older INIs. Switch back to
+`Custom` to use those individual values again. Other controls, including atmosphere strength, lightning, sound,
+weather scheduling and alerts, remain independent. Names are case-insensitive; unknown names use Custom.
+
+- Low: half particle density, sky-colour puddles, reflection memory and precise roof checks off.
+- Medium: 0.75 particle density, screen-space puddle reflections on, memory and precise roof checks off.
+- High: normal particle density, screen-space reflections, memory and precise roof checks on.
+
+These options select work already supported by the renderer; actual frame-rate gains depend on the scene/hardware.
 
 Reflection memory (`ReflectionMemory=1`): the game only draws what is on screen, so a screen-space reflection of
 something above or behind the camera finds nothing. The mod keeps a small 256 x 256 dome of what the camera has seen
@@ -164,7 +176,7 @@ Third-party: MinHook (BSD-2), see `src/third_party/minhook/LICENSE.txt`.
 `tools/install.ps1` rebuilds and installs only while the game is closed, keeps a rollback DLL/settings copy, preserves
 the existing INI and verifies its hash. The installation receipt is `build/install-receipt.json`.
 `tools/check.ps1 [-IncludeDevice]` runs one bounded validation pass and saves reports under `build/`.
-`tools/package.ps1` requires a clean committed checkout, rebuilds it and creates `dist/NieRWeather-0.3.1.zip` with
+`tools/package.ps1` requires a clean committed checkout, rebuilds it and creates `dist/NieRWeather-0.4.0.zip` with
 a source commit/DLL hash manifest. A passing validation fingerprint must match the current source/tests/tools;
 stale results are refused. Packages contain no personal settings, logs or saves.
 

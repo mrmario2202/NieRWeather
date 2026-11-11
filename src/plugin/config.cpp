@@ -10,6 +10,15 @@ namespace nw {
 
 Config g_cfg;
 
+const char* QualityPresetName(QualityPreset preset) {
+    switch (preset) {
+    case QualityPreset::Low: return "Low";
+    case QualityPreset::Medium: return "Medium";
+    case QualityPreset::High: return "High";
+    default: return "Custom";
+    }
+}
+
 static std::wstring IniPath() { return std::wstring(PluginDir()) + L"NieRWeather.ini"; }
 
 static const char* kDefaultIni =
@@ -75,6 +84,9 @@ static const char* kDefaultIni =
     "FloodedCity=1\n"
     "\n"
     "[Visual]\n"
+    "; Custom keeps the individual quality settings below (the existing/default appearance).\n"
+    "; Low / Medium / High override ParticleDensity, PuddleReflections, ReflectionMemory and SurfaceOcclusion.\n"
+    "QualityPreset=Custom\n"
     "; Multiplies the number of raindrops / snowflakes / sand streaks (0.0 - 2.0)\n"
     "ParticleDensity=1.0\n"
     "; Multiplies fog / colour changes (0.0 - 2.0)\n"
@@ -188,6 +200,21 @@ void LoadConfig() {
     c.puddleReflections = GetB("Visual", "PuddleReflections", true);
     c.surfaceOcclusion = GetB("Visual", "SurfaceOcclusion", false);
     c.characterWetness = GetB("Visual", "CharacterWetness", true);
+
+    std::string quality = GetStr("Visual", "QualityPreset", "Custom");
+    if (!_stricmp(quality.c_str(), "Low")) c.qualityPreset = QualityPreset::Low;
+    else if (!_stricmp(quality.c_str(), "Medium")) c.qualityPreset = QualityPreset::Medium;
+    else if (!_stricmp(quality.c_str(), "High")) c.qualityPreset = QualityPreset::High;
+    else if (_stricmp(quality.c_str(), "Custom")) Log("config: unknown QualityPreset=%s - using Custom", quality.c_str());
+    switch (c.qualityPreset) {
+    case QualityPreset::Low:
+        c.particleDensity = .5f; c.puddleReflections = c.reflectionMemory = c.surfaceOcclusion = false; break;
+    case QualityPreset::Medium:
+        c.particleDensity = .75f; c.puddleReflections = true; c.reflectionMemory = c.surfaceOcclusion = false; break;
+    case QualityPreset::High:
+        c.particleDensity = 1.f; c.puddleReflections = c.reflectionMemory = c.surfaceOcclusion = true; break;
+    default: break;
+    }
 
     std::string fw = GetStr("Debug", "ForceWeather", "");
     strncpy(c.forceWeather, fw.c_str(), sizeof(c.forceWeather) - 1);

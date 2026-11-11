@@ -1551,9 +1551,10 @@ void RenderResetReference() { R.resetRef = true; Log("render: brightness referen
 void RenderSetDebugView(int v) { R.debugView = v < 0 || v > 2 ? 0 : v; Log("debug view %d", R.debugView); }
 void RenderLogStatus() {
     char state[512];
-    Log("cmd: status %s | openness=%.3f raw=%.3f depth=%d scene=%d readbackPending=%d reflections=%d surfaceOcclusion=%d",
+    Log("cmd: status %s | openness=%.3f raw=%.3f depth=%d scene=%d readbackPending=%d reflections=%d surfaceOcclusion=%d quality=%s density=%.2f memory=%d",
         g_weather.DescribeState(state, sizeof state), R.openness, R.opennessRaw,
-        R.linSRV != nullptr, !R.usePresentMode, R.openPending, (int)g_cfg.puddleReflections, (int)g_cfg.surfaceOcclusion);
+        R.linSRV != nullptr, !R.usePresentMode, R.openPending, (int)g_cfg.puddleReflections, (int)g_cfg.surfaceOcclusion,
+        QualityPresetName(g_cfg.qualityPreset), g_cfg.particleDensity, (int)g_cfg.reflectionMemory);
 }
 void RenderStartGpuProfile(int samples) {
     R.profileLeft = samples < 30 ? 30 : (samples > 1800 ? 1800 : samples);

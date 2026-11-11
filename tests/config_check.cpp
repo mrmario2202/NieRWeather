@@ -49,7 +49,7 @@ static void Run() {
     const std::string generated(text, n);
     for (const char* key : {"FirstCheckSooner=1", "LightningFlashes=1", "LightningBolts=1",
                             "PersistWeather=1", "AnnouncementScale=1.0", "AnnouncementX=0.035",
-                            "AnnouncementY=0.19", "AnnouncementDuration=5.5", "AnnouncementVolume=1.0"})
+                            "AnnouncementY=0.19", "AnnouncementDuration=5.5", "AnnouncementVolume=1.0", "QualityPreset=Custom"})
         Check(generated.find(key) != std::string::npos, "generated INI contains new keys");
 
     Load("");
@@ -134,6 +134,29 @@ static void Run() {
     Check(!g_cfg.puddleReflections && g_cfg.surfaceOcclusion && !g_cfg.reflectionMemory, "optional rendering quality switches load");
     Load("");
     Check(g_cfg.puddleReflections && !g_cfg.surfaceOcclusion && g_cfg.reflectionMemory, "default rendering quality switches");
+    Check(g_cfg.qualityPreset==nw::QualityPreset::Custom && g_cfg.particleDensity==1.f, "absent preset preserves current appearance");
+    Load("[Visual]\nQualityPreset=LoW ; laptop\nParticleDensity=2\nPuddleReflections=1\nReflectionMemory=1\nSurfaceOcclusion=1\nAtmosphereStrength=1.3\n[General]\nVolume=1.1\n");
+    Check(g_cfg.qualityPreset==nw::QualityPreset::Low && g_cfg.particleDensity==.5f && !g_cfg.puddleReflections && !g_cfg.reflectionMemory && !g_cfg.surfaceOcclusion,
+          "Low overrides pre-existing individual quality keys");
+    Check(g_cfg.atmosphereStrength==1.3f && g_cfg.volume==1.1f && g_cfg.chance==.25f,
+          "presets preserve atmospheric style, sound and scheduling");
+    Load("[Visual]\nQualityPreset=Medium\nParticleDensity=2\nPuddleReflections=0\nReflectionMemory=1\nSurfaceOcclusion=1\n");
+    Check(g_cfg.qualityPreset==nw::QualityPreset::Medium && g_cfg.particleDensity==.75f && g_cfg.puddleReflections && !g_cfg.reflectionMemory && !g_cfg.surfaceOcclusion,
+          "Medium keeps SSR and avoids memory/roof passes");
+    Load("[Visual]\nQualityPreset=HIGH\nParticleDensity=0\nPuddleReflections=0\nReflectionMemory=0\nSurfaceOcclusion=0\n");
+    Check(g_cfg.qualityPreset==nw::QualityPreset::High && g_cfg.particleDensity==1.f && g_cfg.puddleReflections && g_cfg.reflectionMemory && g_cfg.surfaceOcclusion,
+          "High enables full density, memory and precise roof checks");
+    Load("[Visual]\nQualityPreset=Custom\nParticleDensity=1.6\nPuddleReflections=0\nReflectionMemory=0\nSurfaceOcclusion=1\n");
+    Check(g_cfg.qualityPreset==nw::QualityPreset::Custom && g_cfg.particleDensity==1.6f && !g_cfg.puddleReflections && !g_cfg.reflectionMemory && g_cfg.surfaceOcclusion,
+          "switching back to Custom restores individual controls");
+    for(const char* preset:{"", "unknown", "2", "nan"}) {
+        Load(std::string("[Visual]\nQualityPreset=")+preset+"\nParticleDensity=1.2\nPuddleReflections=0\nSurfaceOcclusion=1\n");
+        Check(g_cfg.qualityPreset==nw::QualityPreset::Custom && g_cfg.particleDensity==1.2f && !g_cfg.puddleReflections && g_cfg.surfaceOcclusion,
+              "empty/invalid preset safely falls back to Custom values");
+    }
+    Check(std::string(nw::QualityPresetName(nw::QualityPreset::Low))=="Low" &&
+          std::string(nw::QualityPresetName(nw::QualityPreset::Medium))=="Medium" &&
+          std::string(nw::QualityPresetName(nw::QualityPreset::High))=="High", "status preset names");
 }
 
 int main() {
