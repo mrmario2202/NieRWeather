@@ -36,6 +36,7 @@ class WeatherSystem {
 public:
     void Init();
     void ConfigurePersistence(const std::wstring& path); // load once; checkpoint eligible play every 10 s
+    // Explicit synchronous diagnostics/init APIs; serialize with Update on the owning thread.
     bool SaveState(const std::wstring& path) const;
     bool LoadState(const std::wstring& path); // validated transaction: failure leaves this instance unchanged
     // dt in seconds (real time). openness: 0 = indoors/covered, 1 = open sky.
@@ -55,6 +56,7 @@ public:
     const char* DescribeState(char* buf, size_t n) const;
 
 private:
+    bool StoreState(const std::wstring& path, bool background) const;
     void Checkpoint(const GameState& gs, float dt);
     std::wstring persistPath_;
     float persistWait_ = 0;

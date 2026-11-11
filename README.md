@@ -100,7 +100,11 @@ also clears an existing panel; turning them back on does not replay that alert.
 
 Weather persistence is on by default (`[General] PersistWeather=1`). A separate `NieRWeather.state` beside the DLL
 keeps the natural event, its remaining time/fade, next-roll timer, and each area's wetness and snow. It checkpoints
-every ten seconds of unpaused loaded-world play and when the event changes, so quitting can lose up to ten seconds.
+every ten seconds of unpaused loaded-world play and when the event changes. File creation, flushing and atomic
+replacement run on a background writer, with one in-flight snapshot and one pending slot that keeps the newest
+state. Rendering does not wait for that disk I/O. A quick exit before a queued write finishes, or a disk failure,
+can leave an earlier checkpoint; startup uses the last complete valid file. Disabling persistence stops new
+requests but an already-queued write may finish. The `status` command reports checkpoint pending/idle/error.
 Time does not advance while the game is closed or before the restored world loads. The file is shared across save
 slots in that game installation; it never edits game saves. Restoring an event does not repeat its announcement.
 Manually/debug-forced weather, previews and frozen screenshot tests do not overwrite the ordinary checkpoint.
@@ -176,7 +180,7 @@ Third-party: MinHook (BSD-2), see `src/third_party/minhook/LICENSE.txt`.
 `tools/install.ps1` rebuilds and installs only while the game is closed, keeps a rollback DLL/settings copy, preserves
 the existing INI and verifies its hash. The installation receipt is `build/install-receipt.json`.
 `tools/check.ps1 [-IncludeDevice]` runs one bounded validation pass and saves reports under `build/`.
-`tools/package.ps1` requires a clean committed checkout, rebuilds it and creates `dist/NieRWeather-0.4.0.zip` with
+`tools/package.ps1` requires a clean committed checkout, rebuilds it and creates `dist/NieRWeather-0.4.1.zip` with
 a source commit/DLL hash manifest. A passing validation fingerprint must match the current source/tests/tools;
 stale results are refused. Packages contain no personal settings, logs or saves.
 

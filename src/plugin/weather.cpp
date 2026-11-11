@@ -23,9 +23,118 @@ uint32_t StateHash(const SavedWeather& s) {
     return hash;
 }
 bool InRange(float x, float lo, float hi) { return std::isfinite(x) && x >= lo && x <= hi; }
+
+#ifdef NW_CHECKPOINT_TESTING
+HANDLE testWriterEntered = nullptr, testWriterRelease = nullptr;
+HANDLE testIdleWaitEntered = nullptr;
+bool testSubmitFailure = false;
+volatile LONG testWriterCalls = 0;
+DWORD testWriterThreadId = 0;
+#endif
+
+bool WriteSnapshot(const wchar_t* path, const SavedWeather& s) {
+#ifdef NW_CHECKPOINT_TESTING
+    InterlockedIncrement(&testWriterCalls);
+    testWriterThreadId = GetCurrentThreadId();
+    if (testWriterEntered) SetEvent(testWriterEntered);
+    if (testWriterRelease && WaitForSingleObject(testWriterRelease,10000)!=WAIT_OBJECT_0) return false;
+#endif
+    const std::wstring temporary = std::wstring(path) + L".tmp";
+    HANDLE file = CreateFileW(temporary.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return false;
+    DWORD written = 0;
+    bool ok = WriteFile(file, &s, sizeof(s), &written, nullptr) && written == sizeof(s);
+    if (ok) ok = FlushFileBuffers(file) != 0;
+    CloseHandle(file);
+    if (ok) ok = MoveFileExW(temporary.c_str(), path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+    if (!ok) DeleteFileW(temporary.c_str());
+    return ok;
+}
+
+// One in-flight immutable snapshot and one replaceable pending snapshot. This
+// process-lifetime state has no destructor/thread join under the loader lock.
+// Dynamic DLL unload still requires external coordination, as with audio/render hooks.
+struct SnapshotWriter {
+    SRWLOCK lock = SRWLOCK_INIT;
+    CONDITION_VARIABLE changed = CONDITION_VARIABLE_INIT;
+    SavedWeather queued = {};
+    wchar_t path[1024] = {};
+    bool pending = false, active = false, lastOk = true;
+} writer;
+
+void CALLBACK WriteSnapshotWorker(PTP_CALLBACK_INSTANCE, void*) {
+    for (;;) {
+        SavedWeather s; wchar_t path[1024];
+        AcquireSRWLockExclusive(&writer.lock);
+        if (!writer.pending) {
+            writer.active = false;
+            WakeAllConditionVariable(&writer.changed);
+            ReleaseSRWLockExclusive(&writer.lock);
+            return;
+        }
+        s = writer.queued; wcscpy(path, writer.path); writer.pending = false;
+        ReleaseSRWLockExclusive(&writer.lock);
+        // No queue lock is held during file creation, flush, rename or logging.
+        bool ok = WriteSnapshot(path, s);
+        AcquireSRWLockExclusive(&writer.lock);
+        writer.lastOk = ok;
+        ReleaseSRWLockExclusive(&writer.lock);
+        if (!ok) Log("weather: background checkpoint write failed; retaining the last good file");
+    }
+}
+
+bool QueueSnapshot(const std::wstring& path, const SavedWeather& s) {
+    if (path.empty() || path.size() >= 1024) return false;
+    AcquireSRWLockExclusive(&writer.lock);
+    writer.queued = s; wcscpy(writer.path,path.c_str()); writer.pending = true;
+    bool ok = true;
+    if (!writer.active) {
+        writer.active = true;
+#ifdef NW_CHECKPOINT_TESTING
+        if (testSubmitFailure) { testSubmitFailure=false; ok=false; }
+        else
+#endif
+        ok = TrySubmitThreadpoolCallback(WriteSnapshotWorker,nullptr,nullptr) != 0;
+        if (!ok) {
+            writer.active = writer.pending = false; writer.lastOk = false;
+            WakeAllConditionVariable(&writer.changed);
+        }
+    }
+    ReleaseSRWLockExclusive(&writer.lock);
+    return ok;
+}
+
+bool WaitSnapshotIdle(DWORD timeout=10000) {
+    ULONGLONG start=GetTickCount64();
+    AcquireSRWLockExclusive(&writer.lock);
+    while(writer.active || writer.pending) {
+#ifdef NW_CHECKPOINT_TESTING
+        if (testIdleWaitEntered) SetEvent(testIdleWaitEntered);
+#endif
+        ULONGLONG elapsed=GetTickCount64()-start;
+        if(elapsed>=timeout || !SleepConditionVariableSRW(&writer.changed,&writer.lock,(DWORD)(timeout-elapsed),0)) {
+            ReleaseSRWLockExclusive(&writer.lock); return false;
+        }
+    }
+    ReleaseSRWLockExclusive(&writer.lock); return true;
+}
+
+bool SnapshotHealthy() {
+    AcquireSRWLockShared(&writer.lock); bool ok=writer.lastOk; ReleaseSRWLockShared(&writer.lock); return ok;
+}
+
+const char* SnapshotStatus() {
+    AcquireSRWLockShared(&writer.lock);
+    const char* status=(writer.active || writer.pending)?"pending":(writer.lastOk?"idle":"error");
+    ReleaseSRWLockShared(&writer.lock); return status;
+}
 }
 
 bool WeatherSystem::SaveState(const std::wstring& path) const {
+    return StoreState(path, false);
+}
+
+bool WeatherSystem::StoreState(const std::wstring& path, bool background) const {
     // Development forcing/previews must not replace ordinary play's checkpoint.
     if (testEvent_ || frozen_ || previewZone_ > 0 || path.empty()) return false;
     SavedWeather s = {};
@@ -36,19 +145,13 @@ bool WeatherSystem::SaveState(const std::wstring& path) const {
     for (int z = 0; z < Zone_Count; ++z) { s.wet[z] = surfaces_[z].wet; s.snow[z] = surfaces_[z].snow; }
     s.swell = swell_; s.gust = gust_; s.veer = veer_;
     s.checksum = StateHash(s);
-    const std::wstring temporary = path + L".tmp";
-    HANDLE file = CreateFileW(temporary.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (file == INVALID_HANDLE_VALUE) return false;
-    DWORD written = 0;
-    bool ok = WriteFile(file, &s, sizeof(s), &written, nullptr) && written == sizeof(s);
-    if (ok) ok = FlushFileBuffers(file) != 0;
-    CloseHandle(file);
-    if (ok) ok = MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
-    if (!ok) DeleteFileW(temporary.c_str());
-    return ok;
+    if (background) return QueueSnapshot(path,s);
+    // Explicit synchronous save is used by diagnostics/tests, never the render loop.
+    return WaitSnapshotIdle() && WriteSnapshot(path.c_str(),s);
 }
 
 bool WeatherSystem::LoadState(const std::wstring& path) {
+    if (!WaitSnapshotIdle()) return false;
     HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file == INVALID_HANDLE_VALUE) return false;
     SavedWeather s = {}; DWORD read = 0; LARGE_INTEGER size = {};
@@ -95,9 +198,9 @@ void WeatherSystem::Checkpoint(const GameState& gs, float dt) {
     persistWait_ -= dt;
     if (persistWait_ > 0 && kind_ == checkpointKind_) return;
     checkpointKind_ = kind_;
-    bool ok = SaveState(persistPath_);
-    persistWait_ = ok ? 10.f : 30.f;
-    if (!ok) Log("weather: checkpoint write failed; retrying later");
+    bool ok = StoreState(persistPath_,true);
+    persistWait_ = ok && SnapshotHealthy() ? 10.f : 30.f;
+    if (!ok) Log("weather: checkpoint could not be queued; retrying later");
 }
 
 bool IsPausedUI(const GameState& gs) {
@@ -225,8 +328,8 @@ void WeatherSystem::CyclePreviewZone() {
 }
 
 const char* WeatherSystem::DescribeState(char* buf, size_t n) const {
-    snprintf(buf, n, "kind=%d shown=%d level=%.2f left=%.0fs nextRoll=%.0fs zone=%s suppress=%.2f pause=%.2f swell=%.2f gust=%.2f wet=%.2f snow=%.2f",
-             (int)kind_, (int)shownKind_, eventLevel_, eventLeft_, nextCheck_, ZoneName(zone_), suppress_, pauseVis_, swell_, gust_, wetAccum_, snowAccum_);
+    snprintf(buf, n, "kind=%d shown=%d level=%.2f left=%.0fs nextRoll=%.0fs zone=%s suppress=%.2f pause=%.2f swell=%.2f gust=%.2f wet=%.2f snow=%.2f checkpoint=%s",
+             (int)kind_, (int)shownKind_, eventLevel_, eventLeft_, nextCheck_, ZoneName(zone_), suppress_, pauseVis_, swell_, gust_, wetAccum_, snowAccum_, SnapshotStatus());
     return buf;
 }
 
