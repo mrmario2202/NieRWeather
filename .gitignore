@@ -7,6 +7,9 @@ build/
 save_backup/
 research/**/build/
 tools/venv/
+**/venv/
+**/.venv/
+dist/*.dll
 __pycache__/
 *.wav
 thirdparty/
