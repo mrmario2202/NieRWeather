@@ -6,7 +6,9 @@
 namespace nw {
 
 bool AudioInit();           // starts XAudio2 (xaudio2_9.dll, built into Windows 10/11) + render thread
-void AudioShutdown();
+void AudioShutdown();       // asynchronous stop; worker owns resource teardown
+// Development hook: request one engine recovery without changing synth state.
+void AudioInjectOutputFault();
 wxa::WeatherSynth* Synth(); // null if audio failed to start
 // thunder for a strike at world (x, z), heard after delaySec; it pans towards the strike as seen when it arrives
 void AudioScheduleThunder(float delaySec, float distance01, float strikeX, float strikeZ);

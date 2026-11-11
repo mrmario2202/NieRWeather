@@ -59,7 +59,8 @@ public:
     void setDuck(float amount, float seconds = 0.35f);
     // Final linear gain = user config volume * game SE/Environment volume curve. Smoothed (~80 ms).
     void setMasterGain(float linear);
-    // Occlusion (player indoors / under cover): 0 = open air, 1 = fully muffled (-8 dB, LP ~700 Hz).
+    // Occlusion: 0 = open air, 1 = muffled (-8 dB, LP ~700 Hz).
+    // During rain, blends in nearby roof taps and eaves drips after the distant-weather LP.
     void setMuffle(float amount, float seconds = 1.0f);
     // Thunder roll now (debug / scripted). distance01: 0 = close crack, 1 = very distant rumble.
     // Ignored while both thunder voices are busy (never cuts a roll short).
@@ -183,7 +184,8 @@ private:
     std::atomic<bool> idle_;
 
     // smoothing / output stage
-    float duck_, gain_, muffle_, lim_;
+    double duck_; // float stalls before full mute at ordinary/slow smoothing time constants
+    float gain_, muffle_, lim_;
     Svf mufL_, mufR_;
     float dcxL_, dcyL_, dcxR_, dcyR_;
 
@@ -194,6 +196,8 @@ private:
     float bedModPrev_;
 
     ImpactLayer drops_, leaves_, drips_;
+    ImpactLayer roof_, eaves_;
+    Rng coverRng_; // separate stream: shelter detail never changes the outdoor weather sequence
 
     Pink windPinkL_, windPinkR_;
     Brown windBrownL_, windBrownR_;

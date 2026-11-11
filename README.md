@@ -70,7 +70,7 @@ Hotkeys (`Hotkeys=1`; ignored while Alt, Ctrl or Shift is held, so overlay short
 - **Splashes:** each splash instance picks a random visible pixel, reconstructs the ground point and normal from the linear depth, and plays a ~0.25 s crown (flaring rim + 3-5 droplets on parabolas) there if the surface is flat and up-facing.
 - **Character wetness:** calls the game's WetObjectManager::SetWet(manager, level, slot) (the function the water system uses; it takes the manager's lock and validates the entity handle) every 2 s for the two local character slots while outdoors in rain; the game's own drying timer handles the rest.
 - **Wet footsteps:** steps are detected from the followed character's movement (stride from ground speed, airborne/landing from vertical speed). On wet ground, puddles (same puddle pattern as the shader, computed on the CPU) or snow cover, a procedural slap+droplets, splash+bubbles or crunch is mixed into the weather audio (WetFootsteps, FootstepVolume). Dry ground keeps only the game's own footsteps.
-- **Audio:** procedural synthesis (no samples) through XAudio2; ducks in menus/cutscenes, muffles under cover.
+- **Audio:** procedural synthesis (no samples) through XAudio2; ducks in menus/cutscenes, muffles distant weather under cover while nearby roof taps and eaves drips remain audible during rain. Output-device/voice errors trigger worker-owned engine recreation while retaining the synth state. Recovery uses five attempts with increasing delays; persistent failure disables output until the next game start.
 - **Footprints:** while the followed character is grounded on snow cover, a print is placed every stride (left/right
   alternating, stride length from speed). The last 48 go to the shader in four spatial groups; each is a boot-sized
   hollow with a scuffed ring that fades as fresh snow fills it.
@@ -89,3 +89,9 @@ Hotkeys (`Hotkeys=1`; ignored while Alt, Ctrl or Shift is held, so overlay short
 `%LOCALAPPDATA%\zig\zig-x86_64-windows-0.17.1`). `tests/shader_compile.cpp` checks all HLSL entry points compile.
 
 Third-party: MinHook (BSD-2), see `src/third_party/minhook/LICENSE.txt`.
+
+Offline audio checks: `powershell -ExecutionPolicy Bypass -File tools/check_audio.ps1` verifies all weather presets,
+mute and clear transitions, and exports `build/sheltered_storm.wav` (6 s outdoors, 8 s entering shelter,
+6 s returning outside, then clearing). `tools/check_audio_recovery.ps1` exercises real XAudio2 in a separate muted
+process: fault recovery, synth retention, queued output, retry exhaustion and shutdown during backoff. It requires an
+available Windows output device and does not control the game. These checks do not replace in-game listening.

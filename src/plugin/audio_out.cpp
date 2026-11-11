@@ -16,7 +16,24 @@ static IXAudio2SourceVoice* g_src = nullptr;
 static wxa::WeatherSynth* g_synth = nullptr;
 static HANDLE g_bufferEvent = nullptr;
 static std::atomic<bool> g_run{false};
-static std::thread g_thread;
+using CreateFn = HRESULT(WINAPI*)(IXAudio2**, UINT32, XAUDIO2_PROCESSOR);
+static CreateFn g_create = nullptr;
+static bool g_engineCallbackRegistered = false;
+static std::atomic<HRESULT> g_error{S_OK};
+// The event and synths live for the process, including after async shutdown.
+// The detached worker alone touches engine/voice pointers after AudioInit.
+static void SignalError(HRESULT hr) {
+    HRESULT expected = S_OK;
+    g_error.compare_exchange_strong(expected, hr);
+    if (g_bufferEvent) SetEvent(g_bufferEvent);
+}
+
+struct EngineCb : public IXAudio2EngineCallback {
+    void STDMETHODCALLTYPE OnProcessingPassStart() override {}
+    void STDMETHODCALLTYPE OnProcessingPassEnd() override {}
+    void STDMETHODCALLTYPE OnCriticalError(HRESULT hr) override { SignalError(hr); }
+};
+static EngineCb g_engineCb;
 static float g_buf[kBuffers][kFrames * 2];
 static float g_thunderAt = -1.f, g_thunderDist = 0.8f, g_thunderX = 0.f, g_thunderZ = 0.f;
 static std::atomic<float> g_stepGain{0.8f};
@@ -29,52 +46,31 @@ struct VoiceCb : public IXAudio2VoiceCallback {
     void STDMETHODCALLTYPE OnVoiceProcessingPassStart(UINT32) override {}
     void STDMETHODCALLTYPE OnBufferStart(void*) override {}
     void STDMETHODCALLTYPE OnLoopEnd(void*) override {}
-    void STDMETHODCALLTYPE OnVoiceError(void*, HRESULT) override {}
+    void STDMETHODCALLTYPE OnVoiceError(void*, HRESULT hr) override { SignalError(hr); }
 };
 static VoiceCb g_cb;
-
-static void Submit(int i) {
-    g_synth->render(g_buf[i], kFrames);
-    if (FootstepSynth* fs = Footsteps()) fs->Mix(g_buf[i], kFrames, g_stepGain.load(std::memory_order_relaxed));
-    XAUDIO2_BUFFER b = {};
-    b.AudioBytes = kFrames * 2 * sizeof(float);
-    b.pAudioData = (const BYTE*)g_buf[i];
-    g_src->SubmitSourceBuffer(&b);
-}
-
-static void AudioThread() {
-    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
-    int next = 0;
-    for (int i = 0; i < kBuffers; ++i) { Submit(next); next = (next + 1) % kBuffers; }
-    g_src->Start(0);
-    while (g_run.load()) {
-        if (WaitForSingleObject(g_bufferEvent, 100) != WAIT_OBJECT_0) continue;
-        XAUDIO2_VOICE_STATE st;
-        g_src->GetState(&st, XAUDIO2_VOICE_NOSAMPLESPLAYED);
-        while (st.BuffersQueued < (UINT32)kBuffers && g_run.load()) {
-            Submit(next);
-            next = (next + 1) % kBuffers;
-            ++st.BuffersQueued;
-        }
-    }
-}
 
 static void ReleaseEngine() {
     if (g_src) { g_src->DestroyVoice(); g_src = nullptr; }
     if (g_master) { g_master->DestroyVoice(); g_master = nullptr; }
-    if (g_xa) { g_xa->Release(); g_xa = nullptr; }
+    if (g_xa) {
+        if (g_engineCallbackRegistered) {
+            g_xa->UnregisterForCallbacks(&g_engineCb);
+            g_engineCallbackRegistered = false;
+        }
+        g_xa->Release();
+        g_xa = nullptr;
+    }
 }
 
-bool AudioInit() {
-    HMODULE xa = LoadLibraryExW(L"xaudio2_9.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
-    if (!xa) { Log("audio: xaudio2_9.dll not available"); return false; }
-    using CreateFn = HRESULT(WINAPI*)(IXAudio2**, UINT32, XAUDIO2_PROCESSOR);
-    auto create = (CreateFn)GetProcAddress(xa, "XAudio2Create");
-    if (!create) { Log("audio: XAudio2Create missing"); return false; }
-    HRESULT hr = create(&g_xa, 0, XAUDIO2_DEFAULT_PROCESSOR);
-    if (FAILED(hr)) { Log("audio: XAudio2Create failed 0x%08lx", hr); return false; }
+static HRESULT CreateEngine() {
+    HRESULT hr = g_create(&g_xa, 0, XAUDIO2_DEFAULT_PROCESSOR);
+    if (FAILED(hr)) return hr;
+    hr = g_xa->RegisterForCallbacks(&g_engineCb);
+    if (FAILED(hr)) return hr;
+    g_engineCallbackRegistered = true;
     hr = g_xa->CreateMasteringVoice(&g_master, 2, kRate);
-    if (FAILED(hr)) { Log("audio: mastering voice failed 0x%08lx (no output device?)", hr); ReleaseEngine(); return false; }
+    if (FAILED(hr)) return hr;
     WAVEFORMATEX wf = {};
     wf.wFormatTag = WAVE_FORMAT_IEEE_FLOAT;
     wf.nChannels = 2;
@@ -82,24 +78,119 @@ bool AudioInit() {
     wf.wBitsPerSample = 32;
     wf.nBlockAlign = wf.nChannels * wf.wBitsPerSample / 8;
     wf.nAvgBytesPerSec = wf.nSamplesPerSec * wf.nBlockAlign;
-    hr = g_xa->CreateSourceVoice(&g_src, &wf, 0, 2.0f, &g_cb);
-    if (FAILED(hr)) { Log("audio: source voice failed 0x%08lx", hr); ReleaseEngine(); return false; }
+    return g_xa->CreateSourceVoice(&g_src, &wf, 0, 2.0f, &g_cb);
+}
+
+static HRESULT Submit(int i) {
+    g_synth->render(g_buf[i], kFrames);
+    if (FootstepSynth* fs = Footsteps()) fs->Mix(g_buf[i], kFrames, g_stepGain.load(std::memory_order_relaxed));
+    XAUDIO2_BUFFER b = {};
+    b.AudioBytes = kFrames * 2 * sizeof(float);
+    b.pAudioData = (const BYTE*)g_buf[i];
+    return g_src->SubmitSourceBuffer(&b);
+}
+
+// Buffer/error callbacks may wake this wait early. Keep the backoff deadline,
+// while letting shutdown interrupt it immediately.
+static bool RecoveryWait(DWORD ms) {
+    ULONGLONG end = GetTickCount64() + ms;
+    while (g_run.load()) {
+        ULONGLONG now = GetTickCount64();
+        if (now >= end) return true;
+        WaitForSingleObject(g_bufferEvent, (DWORD)(end - now));
+    }
+    return false;
+}
+
+static void AudioThread() {
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+    constexpr DWORD delays[] = {250, 500, 1000, 2000, 2000};
+    unsigned attempts = 0;
+    bool prime = true;
+    int next = 0;
+    ULONGLONG healthySince = GetTickCount64();
+    while (g_run.load()) {
+        HRESULT hr = g_error.load();
+        if (FAILED(hr)) {
+            // Destroy voices before reusing their backing buffers. Unregister
+            // callbacks before clearing the old engine's error notification.
+            ReleaseEngine();
+            if (attempts == sizeof(delays) / sizeof(delays[0])) {
+                Log("audio: recovery exhausted; output disabled (0x%08lx)", hr);
+                break;
+            }
+            Log("audio: recovery attempt %u (0x%08lx)", attempts + 1, hr);
+            if (!RecoveryWait(delays[attempts++])) break;
+            g_error.store(S_OK);
+            hr = CreateEngine();
+            if (FAILED(hr)) { SignalError(hr); continue; }
+            prime = true;
+            next = 0;
+            healthySince = GetTickCount64();
+        }
+        if (!g_run.load()) break;
+        if (prime) {
+            for (int i = 0; i < kBuffers && g_run.load() && SUCCEEDED(hr); ++i) {
+                hr = Submit(next);
+                next = (next + 1) % kBuffers;
+            }
+            if (SUCCEEDED(hr) && g_run.load()) hr = g_src->Start(0);
+            prime = false;
+        } else {
+            WaitForSingleObject(g_bufferEvent, 100);
+            if (!g_run.load()) break;
+            if (FAILED(g_error.load())) continue;
+            XAUDIO2_VOICE_STATE st = {};
+            g_src->GetState(&st, XAUDIO2_VOICE_NOSAMPLESPLAYED);
+            while (st.BuffersQueued < (UINT32)kBuffers && g_run.load() && SUCCEEDED(hr)) {
+                hr = Submit(next);
+                next = (next + 1) % kBuffers;
+                ++st.BuffersQueued;
+            }
+        }
+        if (FAILED(hr)) SignalError(hr);
+        // Repeated immediate failures consume one bounded budget, even when
+        // engine creation succeeds. Rearm only after sustained healthy output.
+        if (attempts && SUCCEEDED(hr) && SUCCEEDED(g_error.load()) &&
+            GetTickCount64() - healthySince >= 5000) {
+            Log("audio: recovery stable");
+            attempts = 0;
+        }
+    }
+    ReleaseEngine();
+    g_run.store(false);
+}
+
+bool AudioInit() {
+    HMODULE xa = LoadLibraryExW(L"xaudio2_9.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!xa) { Log("audio: xaudio2_9.dll not available"); return false; }
+    g_create = (CreateFn)GetProcAddress(xa, "XAudio2Create");
+    if (!g_create) { Log("audio: XAudio2Create missing"); return false; }
+    g_bufferEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    if (!g_bufferEvent) { Log("audio: event creation failed"); return false; }
+    HRESULT hr = CreateEngine();
+    if (FAILED(hr)) {
+        Log("audio: engine setup failed 0x%08lx", hr);
+        ReleaseEngine();
+        return false;
+    }
     g_synth = new wxa::WeatherSynth((float)kRate);
     FootstepsInit((float)kRate);
-    g_bufferEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     g_run = true;
-    g_thread = std::thread(AudioThread);
-    g_thread.detach();   // never joined: a joinable std::thread destroyed at DLL unload calls std::terminate
+    std::thread(AudioThread).detach(); // process-lifetime worker, never joined under loader lock
     Log("audio: XAudio2 started (48 kHz stereo)");
     return true;
 }
 
 void AudioShutdown() {
-    if (!g_run.exchange(false)) return;
-    Sleep(150);   // the detached thread wakes at least every 100 ms and sees g_run == false
-    if (g_src) g_src->DestroyVoice();
-    if (g_master) g_master->DestroyVoice();
-    if (g_xa) g_xa->Release();
+    g_run.store(false);
+    if (g_bufferEvent) SetEvent(g_bufferEvent);
+    // Async only: the worker releases its own resources. Process termination
+    // can kill other threads before DllMain runs, so never join/wait here.
+}
+
+void AudioInjectOutputFault() {
+    if (g_run.load()) SignalError(XAUDIO2_E_DEVICE_INVALIDATED);
 }
 
 wxa::WeatherSynth* Synth() { return g_synth; }

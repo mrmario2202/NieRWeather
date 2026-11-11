@@ -347,6 +347,10 @@ void WeatherSynth::reset() {
     std::memset(&drops_, 0, sizeof(drops_));
     std::memset(&leaves_, 0, sizeof(leaves_));
     std::memset(&drips_, 0, sizeof(drips_));
+    std::memset(&roof_, 0, sizeof(roof_));
+    std::memset(&eaves_, 0, sizeof(eaves_));
+    coverRng_.s = keep ^ 0xA511E9B3u;
+    if (!coverRng_.s) coverRng_.s = 1;
     std::memset(&windPinkL_, 0, sizeof(Pink)); std::memset(&windPinkR_, 0, sizeof(Pink));
     windBrownL_.y = windBrownR_.y = surfBL_.y = surfBR_.y = 0.0f;
     Gust* gs[] = {&bedLfo_, &gust_, &gustR_, &flutter_};
@@ -530,7 +534,8 @@ void WeatherSynth::processChunk(float* out, int n) {
     const bool fading = fadePos_ < fadeLen_;
     const bool anyLayer = P[BedGain] > 0 || P[DropGain] > 0 || P[LeafGain] > 0 || P[DripGain] > 0 ||
                           P[WindGain] > 0 || P[WindLow] > 0 || P[GritGain] > 0 || P[SurfGain] > 0;
-    const bool tails = thunderOn || drops_.active() || leaves_.active() || drips_.active();
+    const bool tails = thunderOn || drops_.active() || leaves_.active() || drips_.active() ||
+                       roof_.active() || eaves_.active();
     idle_.store(!anyLayer && !tails && !fading, std::memory_order_relaxed);
 
     // Fully muted (paused, ducked to 0, master 0): skip synthesis; fades keep advancing in render().
@@ -722,15 +727,34 @@ void WeatherSynth::processChunk(float* out, int n) {
         mufL_.set(fc, 0.6f, fs); mufR_.set(fc, 0.6f, fs);
     }
     const float mufGain = 1.0f - 0.6f * muffle_;
+    // Local rain on the shelter stays distinct from the low-passed outdoor ambience.
+    // Impact energy identifies rain (including leaf drizzle); snow/sand have no rain impacts.
+    // Follow the morphed gains, so clearing weather also stops the roof sound naturally.
+    const float rain = clampf((P[DropRate] * P[DropGain] + P[LeafRate] * P[LeafGain]) / 120.f, 0.f, 1.f);
+    float localL[kChunk] = {}, localR[kChunk] = {};
+    if (rain > 0.f && muffle_ > 0.f) {
+        int taps = poisson(coverRng_, (45.f + 130.f * rain) * dt);
+        for (int j = 0; j < taps; ++j)
+            roof_.spawn(coverRng_, fs, n, 0.18f * rain, 450.f, 1800.f, 0.002f, 0.f, 0.0005f, 1.f);
+        int drips = poisson(coverRng_, (1.f + 4.f * rain) * dt);
+        for (int j = 0; j < drips; ++j)
+            eaves_.spawn(coverRng_, fs, n, 0.32f * rain, 1000.f, 3300.f, 0.0016f, 0.f, 0.0006f, 1.f);
+    }
+    roof_.process(localL, localR, n, coverRng_);
+    eaves_.process(localL, localR, n, coverRng_);
     const float Rdc = 1.0f - 2.0f * kPi * 15.0f / fs;
     const float relC = 1.0f - std::exp(-1.0f / (0.25f * fs));
     for (int i = 0; i < n; ++i) {
         gain_ += (gTarget - gain_) * gC;
         duck_ += (dTarget - duck_) * dC;
+        // Float smoothing can stall just short of full duck, leaking quiet rain in menus.
+        if (dTarget == 1.f && duck_ > 0.9999f) duck_ = 1.f;
         float g = gain_ * (1.0f - duck_) * mufGain;
         float yl = L[i] - dcxL_ + Rdc * dcyL_; dcxL_ = L[i]; dcyL_ = yl;
         float yr = R[i] - dcxR_ + Rdc * dcyR_; dcxR_ = R[i]; dcyR_ = yr;
-        float ol = mufL_.lp(yl) * g, orr = mufR_.lp(yr) * g;
+        const float localGain = gain_ * (1.0f - duck_) * muffle_;
+        float ol = mufL_.lp(yl) * g + localL[i] * localGain;
+        float orr = mufR_.lp(yr) * g + localR[i] * localGain;
         float pk = std::fabs(ol) > std::fabs(orr) ? std::fabs(ol) : std::fabs(orr);
         if (pk * lim_ > kLimThresh) lim_ = kLimThresh / pk;
         else lim_ += (1.0f - lim_) * relC;
