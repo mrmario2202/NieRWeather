@@ -40,7 +40,7 @@ Look LerpLook(const Look& a, const Look& b, float t) {
     Look r;
 #define L(f) r.f = lerpf(a.f, b.f, t)
     L(rain); L(snow); L(sand); L(windX); L(windZ); L(streak);
-    L(fogR); L(fogG); L(fogB); L(fogDensity); L(fogSky); L(desat);
+    L(fogR); L(fogG); L(fogB); L(fogDensity); L(fogSky); L(fogFalloff); L(fogEven); L(desat);
     L(tintR); L(tintG); L(tintB); L(exposure); L(lightning); L(wet);
 #undef L
     r.audio = t < 0.5f ? a.audio : b.audio;
@@ -56,6 +56,7 @@ static Look CityRuinsRain() {
     Look l;
     l.rain = 0.75f; l.windX = 2.0f; l.windZ = 0.8f; l.streak = 1.0f;
     l.fogR = 0.58f; l.fogG = 0.61f; l.fogB = 0.64f; l.fogDensity = 0.0045f; l.fogSky = 0.75f;
+    l.fogFalloff = 1.f / 40.f; l.fogEven = 0.5f;
     l.desat = 0.35f; l.tintR = 0.93f; l.tintG = 0.96f; l.tintB = 1.0f; l.exposure = 0.82f;
     l.wet = 0.7f; l.lightning = 0.0f;
     l.audio = wxa::Weather::LightRain; l.audioIntensity = 0.85f;
@@ -66,6 +67,7 @@ static Look CityRuinsStorm() {  // thunderstorm: heavier, darker, gusty, with li
     Look l;
     l.rain = 0.95f; l.windX = 4.5f; l.windZ = 1.8f; l.streak = 1.2f;
     l.fogR = 0.46f; l.fogG = 0.49f; l.fogB = 0.55f; l.fogDensity = 0.0060f; l.fogSky = 0.9f;
+    l.fogFalloff = 1.f / 50.f; l.fogEven = 0.5f;
     l.desat = 0.45f; l.tintR = 0.90f; l.tintG = 0.94f; l.tintB = 1.0f; l.exposure = 0.70f;
     l.lightning = 4.0f; l.wet = 0.85f;
     l.audio = wxa::Weather::HeavyStorm; l.audioIntensity = 0.95f;
@@ -76,17 +78,20 @@ static Look CityRuinsSnow() {  // NieR Replicant callback: quiet, pale, cold
     Look l;
     l.snow = 0.8f; l.windX = 0.8f; l.windZ = 0.3f;
     l.fogR = 0.80f; l.fogG = 0.84f; l.fogB = 0.90f; l.fogDensity = 0.0055f; l.fogSky = 0.85f;
+    l.fogFalloff = 1.f / 30.f; l.fogEven = 0.45f;
     l.desat = 0.45f; l.tintR = 0.94f; l.tintG = 0.98f; l.tintB = 1.06f; l.exposure = 1.04f;
     l.audio = wxa::Weather::Snow; l.audioIntensity = 0.9f;
     return l;
 }
 
-static Look ResistanceCampOvercast() {
-    Look l;
-    l.windX = 1.0f;
-    l.fogR = 0.60f; l.fogG = 0.62f; l.fogB = 0.64f; l.fogDensity = 0.0025f; l.fogSky = 0.6f;
-    l.desat = 0.25f; l.tintR = 0.96f; l.tintG = 0.97f; l.tintB = 1.0f; l.exposure = 0.9f;
-    l.audio = wxa::Weather::Overcast; l.audioIntensity = 0.8f;
+// The camp sits inside City Ruins and shares its sky: the same weather, a little sheltered by the walls and awnings
+// (fewer particles, slightly quieter), so rain / snow cover doesn't stop at the gate.
+static Look CityRuinsLook(EventKind kind);
+static Look ResistanceCampLook(EventKind kind) {
+    Look l = CityRuinsLook(kind);
+    l.rain *= 0.75f; l.snow *= 0.75f;
+    l.windX *= 0.6f; l.windZ *= 0.6f;
+    l.audioIntensity *= 0.9f;
     return l;
 }
 
@@ -102,6 +107,7 @@ static Look AmusementParkDrizzle() {  // night drizzle, lights glow through the 
     Look l;
     l.rain = 0.35f; l.windX = 0.7f; l.streak = 0.7f;
     l.fogR = 0.42f; l.fogG = 0.36f; l.fogB = 0.50f; l.fogDensity = 0.0035f; l.fogSky = 0.45f;
+    l.fogFalloff = 1.f / 20.f; l.fogEven = 0.4f;
     l.desat = 0.1f; l.tintR = 1.0f; l.tintG = 0.97f; l.tintB = 1.04f; l.exposure = 0.95f;
     l.wet = 0.6f;
     l.audio = wxa::Weather::NightDrizzle; l.audioIntensity = 0.8f;
@@ -112,6 +118,7 @@ static Look PascalsVillageRain() {  // gentle, calm, slightly cool
     Look l;
     l.rain = 0.4f; l.windX = 0.4f; l.streak = 0.85f;
     l.fogR = 0.62f; l.fogG = 0.66f; l.fogB = 0.66f; l.fogDensity = 0.0030f; l.fogSky = 0.6f;
+    l.fogFalloff = 1.f / 12.f; l.fogEven = 0.35f;
     l.desat = 0.2f; l.tintR = 0.95f; l.tintG = 0.99f; l.tintB = 1.0f; l.exposure = 0.9f;
     l.wet = 0.5f;
     l.audio = wxa::Weather::VillageRain; l.audioIntensity = 0.85f;
@@ -122,6 +129,7 @@ static Look DesertSandstorm() {
     Look l;
     l.sand = 0.9f; l.windX = 14.0f; l.windZ = 4.0f;
     l.fogR = 0.78f; l.fogG = 0.58f; l.fogB = 0.36f; l.fogDensity = 0.0140f; l.fogSky = 0.95f;
+    l.fogFalloff = 1.f / 18.f; l.fogEven = 0.35f;
     l.desat = 0.15f; l.tintR = 1.06f; l.tintG = 0.95f; l.tintB = 0.82f; l.exposure = 0.88f;
     l.audio = wxa::Weather::Sandstorm; l.audioIntensity = 0.95f;
     return l;
@@ -131,6 +139,7 @@ static Look ForestMist() {  // thick low mist + drizzle under the canopy
     Look l;
     l.rain = 0.25f; l.windX = 0.3f; l.streak = 0.6f;
     l.fogR = 0.66f; l.fogG = 0.72f; l.fogB = 0.70f; l.fogDensity = 0.0080f; l.fogSky = 0.7f;
+    l.fogFalloff = 1.f / 8.f; l.fogEven = 0.3f;
     l.desat = 0.2f; l.tintR = 0.96f; l.tintG = 1.0f; l.tintB = 0.98f; l.exposure = 0.92f;
     l.wet = 0.4f;
     l.audio = wxa::Weather::ForestDrizzle; l.audioIntensity = 0.85f;
@@ -141,6 +150,7 @@ static Look FloodedCityStorm() {
     Look l;
     l.rain = 1.0f; l.windX = 7.0f; l.windZ = 3.0f; l.streak = 1.3f;
     l.fogR = 0.40f; l.fogG = 0.44f; l.fogB = 0.50f; l.fogDensity = 0.0070f; l.fogSky = 0.9f;
+    l.fogFalloff = 1.f / 40.f; l.fogEven = 0.5f;
     l.desat = 0.45f; l.tintR = 0.88f; l.tintG = 0.93f; l.tintB = 1.0f; l.exposure = 0.72f;
     l.lightning = 3.0f; l.wet = 0.9f;
     l.audio = wxa::Weather::SeaStorm; l.audioIntensity = 1.0f;
@@ -151,11 +161,15 @@ const char* EventKindName(EventKind k) {
     switch (k) { case EventKind::Normal: return "normal"; case EventKind::Snow: return "snow"; case EventKind::Storm: return "storm"; default: return "none"; }
 }
 
+static Look CityRuinsLook(EventKind kind) {
+    return kind == EventKind::Snow ? CityRuinsSnow() : kind == EventKind::Storm ? CityRuinsStorm() : CityRuinsRain();
+}
+
 Look ZoneLook(int zone, EventKind kind) {
     if (kind == EventKind::None) return Clear();
     switch (zone) {
-        case Zone_CityRuins: return kind == EventKind::Snow ? CityRuinsSnow() : kind == EventKind::Storm ? CityRuinsStorm() : CityRuinsRain();
-        case Zone_ResistanceCamp: return ResistanceCampOvercast();
+        case Zone_CityRuins: return CityRuinsLook(kind);
+        case Zone_ResistanceCamp: return ResistanceCampLook(kind);
         case Zone_Factory: return FactoryDust();
         case Zone_AmusementPark: return AmusementParkDrizzle();
         case Zone_PascalsVillage: return PascalsVillageRain();

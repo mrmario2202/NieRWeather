@@ -20,6 +20,7 @@
 //   (see REPORT / tools/analyze_wavs.py; tune in-game with the config volume)
 #pragma once
 #include <atomic>
+#include <cmath>
 #include <cstdint>
 
 namespace wxa {
@@ -62,7 +63,8 @@ public:
     void setMuffle(float amount, float seconds = 1.0f);
     // Thunder roll now (debug / scripted). distance01: 0 = close crack, 1 = very distant rumble.
     // Ignored while both thunder voices are busy (never cuts a roll short).
-    void triggerThunder(float distance01 = 0.85f);
+    // pan: -1 = left .. +1 = right (where the strike is); NaN = random
+    void triggerThunder(float distance01 = 0.85f, float pan = NAN);
 
     // ---------------------------------------------------------------- audio thread
     void render(float* interleavedStereo, uint32_t frames);
@@ -140,7 +142,7 @@ public:
         void process(float* L, float* R, int n, Rng& r);
         bool active() const;
     };
-    static constexpr int kThunderVoices = 2;
+    static constexpr int kThunderVoices = 4;
     struct ThunderVoice {
         bool active;
         int32_t t, len, rel;
@@ -156,7 +158,7 @@ private:
     void retarget(Weather w, float intensity, float fadeSec);
     void advanceFade(int n);
     void processChunk(float* out, int n);
-    void startThunder(float distance01);
+    void startThunder(float distance01, float pan = NAN);
     void presetFor(Weather w, float intensity, float* p) const;
 
     float fs_;
@@ -177,6 +179,7 @@ private:
     std::atomic<float> duckTarget_, duckTau_, master_, muffleTarget_, muffleTau_;
     std::atomic<uint32_t> thunderReq_;
     std::atomic<float> thunderDist_;
+    std::atomic<float> thunderPan_;
     std::atomic<bool> idle_;
 
     // smoothing / output stage

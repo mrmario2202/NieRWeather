@@ -326,6 +326,7 @@ WeatherSynth::WeatherSynth(float sampleRate, uint32_t seed) {
     muffleTau_.store(1.0f);
     thunderReq_.store(0);
     thunderDist_.store(0.85f);
+    thunderPan_.store(NAN);
     idle_.store(true);
     reset();
 }
@@ -390,8 +391,9 @@ void WeatherSynth::setMuffle(float amount, float seconds) {
     muffleTau_.store(clampf(seconds, 0.005f, 30.0f));
     muffleTarget_.store(clampf(amount, 0.0f, 1.0f));
 }
-void WeatherSynth::triggerThunder(float d) {
+void WeatherSynth::triggerThunder(float d, float pan) {
     thunderDist_.store(clampf(d, 0.0f, 1.0f));
+    thunderPan_.store(std::isfinite(pan) ? clampf(pan, -1.0f, 1.0f) : NAN);
     thunderReq_.fetch_add(1, std::memory_order_release);
 }
 
@@ -410,7 +412,7 @@ void WeatherSynth::pollControls() {
     uint32_t t = thunderReq_.load(std::memory_order_acquire);
     if (t != thunderSeen_) {
         thunderSeen_ = t;
-        startThunder(thunderDist_.load(std::memory_order_relaxed));
+        startThunder(thunderDist_.load(std::memory_order_relaxed), thunderPan_.load(std::memory_order_relaxed));
     }
 }
 
@@ -453,10 +455,10 @@ void WeatherSynth::advanceFade(int n) {
     if (fadePos_ >= fadeLen_) std::memcpy(cur_, to_, sizeof cur_);
 }
 
-void WeatherSynth::startThunder(float d) {
+void WeatherSynth::startThunder(float d, float pan) {
     ThunderVoice* T = nullptr;
     for (int i = 0; i < kThunderVoices; ++i) if (!thunder_[i].active) { T = &thunder_[i]; break; }
-    if (!T) return;  // both busy: drop the request rather than cutting a roll (would click)
+    if (!T) return;  // all busy: drop the request rather than cutting a roll (would click)
     std::memset(T, 0, sizeof *T);
     d = clampf(d, 0.0f, 1.0f);
     Rng& r = rng_;
@@ -484,7 +486,9 @@ void WeatherSynth::startThunder(float d) {
     T->fcCoef = 1.2f;  // seconds
     float g = cur_[ThunderGain] > 0.0f ? cur_[ThunderGain] : db(-3.0f);
     T->gain = g * (1.25f - 0.6f * d) * kThunderNorm;
-    float p = 0.15f + 0.7f * r.uni();
+    // from the strike's side when known (distant rolls spread wider across the sky), else anywhere
+    float p = std::isfinite(pan) ? 0.5f + (0.42f - 0.12f * d) * pan + 0.06f * r.bi() : 0.15f + 0.7f * r.uni();
+    p = clampf(p, 0.05f, 0.95f);
     T->panL = std::cos(p * 0.5f * kPi) * 1.2f;
     T->panR = std::sin(p * 0.5f * kPi) * 1.2f;
     T->crack = d < 0.45f ? (0.45f - d) * 1.6f : 0.0f;

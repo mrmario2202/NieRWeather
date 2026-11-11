@@ -35,9 +35,10 @@ static bool WaitForGameWindow(DWORD timeoutMs) {
 }
 
 static DWORD WINAPI InitThread(LPVOID) {
+    LogInit((std::wstring(PluginDir()) + L"NieRWeather.log").c_str());
     WriteDefaultConfigIfMissing();
     LoadConfig();
-    LogInit((std::wstring(PluginDir()) + L"NieRWeather.log").c_str());
+    ReloadConfigIfChanged();   // remember the file time
     Log("NieRWeather %s starting (plugin dir %ls)", NIERWEATHER_VERSION, PluginDir());
     if (!g_cfg.enabled) { Log("disabled in NieRWeather.ini"); return 0; }
 

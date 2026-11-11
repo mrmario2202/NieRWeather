@@ -24,6 +24,12 @@ cbuffer Frame : register(b0)
     float4 gBolt0;           // xyz lightning bolt base, w intensity
     float4 gBolt1;           // x seed, y distance
     float4 gSnow;            // x snow cover, y melting
+    float4 gWindOff;         // xz wind displacement integrated over time (m) - particles drift smoothly when the wind changes
+    float4 gMist;            // x ground height the mist settles on, y falloff with height (1/m, 0 = even fog), z even share
+    float4 gPrintBounds;     // xz min / max of the live footprints
+    float4 gPrintGroup[4];   // the same per group of 12 consecutive prints
+    float4 gPrintPos[48];    // footprint xyz
+    float4 gPrintDir[48];    // xy heading, z strength
 };
 
 Texture2D<float4> gScene : register(t0);
@@ -98,6 +104,59 @@ float3 WorldPosAt(int2 spx)
     float2 ndc = float2(uv.x * 2 - 1, 1 - uv.y * 2);
     float3 vp = float3(d * (ndc.x + gProj.z) / gProj.x, d * (ndc.y + gProj.w) / gProj.y, -d);
     return mul(float4(vp, 1), gInvView).xyz;
+}
+
+float3 WorldPosUV(float2 uv, float d)
+{
+    float2 ndc = float2(uv.x * 2 - 1, 1 - uv.y * 2);
+    float3 vp = float3(d * (ndc.x + gProj.z) / gProj.x, d * (ndc.y + gProj.w) / gProj.y, -d);
+    return mul(float4(vp, 1), gInvView).xyz;
+}
+
+// Is the point h metres above ground point p hidden by a visible, roughly horizontal surface right above p (a deck,
+// roof, awning, canopy)? Vertical things (poles, trunks, walls) and the followed character don't count.
+// Returns 0..1 (soft towards the edge of the cover), -1 if that height is off screen.
+float CoverAt(float3 p, float h)
+{
+    float3 q = p + float3(0, h, 0);
+    float4 cp = mul(float4(q, 1), gViewProj);
+    if (cp.w <= 0.1) return -1;
+    float2 uv = float2(cp.x / cp.w * 0.5 + 0.5, 0.5 - cp.y / cp.w * 0.5);
+    if (any(uv < 0) || any(uv > 1)) return -1;
+    float sv = RawDepthAt(uv);
+    if (IsSky(sv)) return 0;
+    float sz = ViewZ(sv);
+    if (sz > cp.w + 0.3) return 0;                            // the point is in front of what's there: open air
+    float3 s = WorldPosUV(uv, sz);
+    float r = length(s.xz - p.xz), reach = 0.5 + 0.12 * h;
+    if (s.y < p.y + 0.6 || r > reach) return 0;               // not overhead
+    if (gPlayer.w > 0.5 && length(s.xz - gPlayer.xz) < 1.0 && s.y < gPlayer.y + 2.5) return 0;   // 2B / Pod
+    float3 sx = WorldPosUV(uv + float2(2 * gScreen.z, 0), ViewZ(RawDepthAt(uv + float2(2 * gScreen.z, 0))));
+    float3 sy = WorldPosUV(uv + float2(0, 2 * gScreen.w), ViewZ(RawDepthAt(uv + float2(0, 2 * gScreen.w))));
+    float3 n = normalize(cross(sy - s, sx - s));
+    if (abs(n.y) < 0.55) return 0;                            // only near-horizontal surfaces shelter the ground
+    return saturate((reach - r) / 0.3);
+}
+// 1 = open sky above ground point p, 0 = under cover. Used for rain splashes (per splash, cheap); per pixel for
+// puddles / snow it cost ~0.5 ms with spikes, so those rely on the camera's sky openness instead. Walks up the vertical above p; a hit only counts when the cover
+// has some extent (3 of 4 neighbouring columns 0.6 m away are covered too), so thin rails and wires don't make dry
+// strips. Only sees cover that is on screen; off-screen cover leaves the ground wet.
+float SkyOpenAbove(float3 p)
+{
+    const float hs[7] = {1.0, 1.8, 2.8, 4.2, 6.0, 8.5, 12.0};
+    [loop] for (int k = 0; k < 7; ++k)
+    {
+        float c = CoverAt(p, hs[k]);
+        if (c < 0) break;
+        if (c < 0.01) continue;
+        float nb = 0;
+        nb += CoverAt(p + float3(0.6, 0, 0), hs[k]) > 0.01 ? 1 : 0;
+        nb += CoverAt(p - float3(0.6, 0, 0), hs[k]) > 0.01 ? 1 : 0;
+        nb += CoverAt(p + float3(0, 0, 0.6), hs[k]) > 0.01 ? 1 : 0;
+        nb += CoverAt(p - float3(0, 0, 0.6), hs[k]) > 0.01 ? 1 : 0;
+        if (nb >= 3) return 1 - c;
+    }
+    return 1;
 }
 
 // expanding rain rings on puddles: returns the surface slope (d height / d x, d height / d z)
@@ -189,6 +248,41 @@ float SnowGlitter(float3 p, float3 toCam, float dist)
     float fade = saturate((28 - dist) / 10);
     return spec * pt * fade * 14.0;
 }
+// Fog that settles near the ground: density ~ exp(-height above the mist floor * falloff). Returns the average density
+// factor along the view ray from the camera to a point (exact for the exponential profile; heights are clamped so a
+// camera deep in a valley doesn't explode it).
+float MistFactor(float yc, float yp)
+{
+    float f = gMist.y;
+    float a = clamp((yc - gMist.x) * f, -1.0, 8.0), b = clamp((yp - gMist.x) * f, -1.0, 8.0);
+    float avg = abs(b - a) > 1e-3 ? (exp(-a) - exp(-b)) / (b - a) : exp(-a);
+    return lerp(avg, 1.0, saturate(gMist.z));
+}
+// footprints pressed into the snow: boot-sized hollows along the walking direction with a faint ring of kicked-up
+// snow around them. x = hollow (0..1), y = disturbed ring (0..1)
+float2 FootprintMask(float3 p)
+{
+    if (any(p.xz < gPrintBounds.xy) || any(p.xz > gPrintBounds.zw)) return 0;
+    float2 m = 0;
+    [loop] for (int g = 0; g < 4; ++g)
+    {
+        float4 gb = gPrintGroup[g];
+        if (any(p.xz < gb.xy) || any(p.xz > gb.zw)) continue;
+        [loop] for (int j = 0; j < 12; ++j)
+        {
+            int k = g * 12 + j;
+            float4 a = gPrintPos[k], b = gPrintDir[k];
+            float2 d = p.xz - a.xz;
+            if (b.z <= 0.001 || dot(d, d) > 0.16 || abs(p.y - a.y) > 0.4) continue;
+            float u = dot(d, b.xy), v = dot(d, float2(-b.y, b.x));   // along / across the heading
+            float w = 0.058 + 0.016 * saturate(u / 0.15 + 0.5);          // wider at the toe than the heel
+            float e = (u * u) / (0.16 * 0.16) + (v * v) / (w * w);
+            m.x = max(m.x, smoothstep(1.0, 0.55, e) * b.z);
+            m.y = max(m.y, smoothstep(2.6, 1.0, e) * b.z);
+        }
+    }
+    return m;
+}
 float4 PS_Atmosphere(FsOut i) : SV_Target
 {
     int2 px = int2(i.pos.xy);
@@ -205,7 +299,7 @@ float4 PS_Atmosphere(FsOut i) : SV_Target
     c *= gTint.rgb * gGrade.y;
 
     float fog = 0;
-    bool sky = true;
+    bool sky = gDepthParams.w > 0.5;   // without depth there is no sky / ground split: only a light haze below
     if (gDepthParams.w > 0.5)
     {
         float d = RawDepthAt(i.uv);
@@ -213,12 +307,13 @@ float4 PS_Atmosphere(FsOut i) : SV_Target
         if (!sky)
         {
             float dist = ViewZ(d);
-            fog = 1 - exp(-gFog.w * dist);
+            float3 pw = WorldPosAt(px);
+            fog = 1 - exp(-gFog.w * dist * MistFactor(gCamPosTime.y, pw.y));
 
             // ---- wet surfaces, puddles, ripples
             if ((gWet.x > 0.002 && dist < 90) || (gSnow.x > 0.002 && dist < 160))
             {
-                float3 p = WorldPosAt(px);
+                float3 p = pw;
                 float3 pxp = WorldPosAt(px + int2(1, 0)), pxn = WorldPosAt(px - int2(1, 0));
                 float3 pyp = WorldPosAt(px + int2(0, 1)), pyn = WorldPosAt(px - int2(0, 1));
                 // use the neighbour on the same surface (smaller step) to avoid smearing across edges
@@ -253,9 +348,18 @@ float4 PS_Atmosphere(FsOut i) : SV_Target
                     float thrS = lerp(1.15, -0.05, gSnow.x);           // cover 0 -> nothing, 1 -> almost everything
                     float snowAmt = smoothstep(thrS, thrS + 0.18, patch) * upS * onPlayer * fadeS;
                     // melting: thinner, greyer slush
-                    float3 snowCol = float3(0.90, 0.93, 0.98) * RefLuma() * (gSnow.y > 0.5 ? 0.6 : 0.78) * gGrade.y;
+                    // Snow keeps the lighting of the ground it lies on: shadows stay (cool and blue), slopes are a
+                    // little darker, and a fine grain stops it being one flat white.
+                    float lit = smoothstep(0.03, 0.40, Luma(scene) / RefLuma());
+                    float3 snowCol = float3(0.88, 0.92, 0.98) * RefLuma() * (gSnow.y > 0.5 ? 0.50 : 0.62) * gGrade.y;
+                    snowCol *= lerp(float3(0.50, 0.56, 0.68), float3(1, 1, 1), lit);
+                    snowCol *= (0.80 + 0.20 * n.y) * (0.93 + 0.14 * ValueNoise(p.xz * 5.0 + 31.7));
                     // faint sparkle on fresh snow, stable in the world but view-dependent
                     snowCol += SnowGlitter(p, toCam, dist) * RefLuma() * (1 - gSnow.y);
+                    // footprints: compacted, shadowed snow in the print, a little ground showing through
+                    float2 fp = dist < 40 ? FootprintMask(p) : 0;
+                    snowCol *= (1 - 0.3 * fp.x) * (1 - 0.07 * fp.y * (1 - fp.x));   // shaded hollow, scuffed edge
+                    snowAmt *= 1 - 0.18 * fp.x;
                     c = lerp(c, snowCol, snowAmt * (gSnow.y > 0.5 ? 0.75 : 0.95));
                     wetSurf *= 1 - snowAmt;   // no wet sheen / puddles under snow
                 }
@@ -291,14 +395,15 @@ float4 PS_Atmosphere(FsOut i) : SV_Target
             }
         }
     }
-    if (sky) fog = gGrade.z;
+    if (gDepthParams.w < 0.5) fog = gGrade.z * 0.2;
+    else if (sky) fog = gGrade.z;
 
     float3 fogCol = overcast * (1 + flash * (sky ? 0.7 : 0.35));
     c = lerp(c, fogCol, saturate(fog));
     c += flash * ref * (sky ? 0.15 : 0.05);
 
     float3 outc = lerp(scene, c, strength);
-    return float4(outc, 1);
+    return float4(outc, gScene.Load(int3(px, 0)).a);   // keep whatever the engine stores in alpha
 }
 // sky openness: fraction of samples in the upper part of the screen that see open sky
 float4 PS_Openness(FsOut i) : SV_Target
@@ -403,6 +508,7 @@ PartOut VS_Splash(uint vid, uint iid)
     ok = ok && n.y > 0.8 && length(pr - p) < 0.5 && length(pd - p) < 0.5;   // flat ground, not an edge
     // not on the player character (arms, skirt...): reject points inside a cylinder around them above foot level
     if (gPlayer.w > 0.5 && length(p.xz - gPlayer.xz) < 0.7 && p.y > gPlayer.y + 0.12) ok = false;
+    if (ok && SkyOpenAbove(p) < 0.5) ok = false;   // no rain lands under cover
 
     uint corner = vid % 6u;
     float2 q = float2((corner == 1 || corner == 2 || corner == 4) ? 1 : -1,
@@ -494,15 +600,31 @@ PartOut VS_Particles(uint vid : SV_VertexID, uint iid : SV_InstanceID)
     float3 h = float3(Hash(seed), Hash(seed + 1u), Hash(seed + 2u));
     float h4 = Hash(seed + 3u);
 
-    float3 vel;
+    // vel = current velocity (streak direction); disp = displacement so far, using the integrated wind so a
+    // changing wind (gusts, fades) bends the paths instead of teleporting every particle
+    float3 vel, disp;
+    float2 wo = gWindOff.xz;
     if (type < 1.5)        // rain
-        vel = float3(gWind.x, -gWind.y, gWind.z) * (0.85 + 0.3 * h4);
+    {
+        float k = 0.85 + 0.3 * h4;
+        vel = float3(gWind.x, -gWind.y, gWind.z) * k;
+        disp = float3(wo.x, -gWind.y * t, wo.y) * k;
+    }
     else if (type < 2.5)   // snow: slow, drifting, swaying
-        vel = float3(gWind.x * 0.6, -gWind.y * (0.7 + 0.6 * h4), gWind.z * 0.6);
+    {
+        float k = 0.7 + 0.6 * h4;
+        vel = float3(gWind.x * 0.6, -gWind.y * k, gWind.z * 0.6);
+        disp = float3(wo.x * 0.6, -gWind.y * k * t, wo.y * 0.6);
+    }
     else                   // sand: mostly horizontal, gusty
-        vel = float3(gWind.x, -0.3 + 0.6 * (h4 - 0.5), gWind.z) * (0.7 + 0.6 * h4);
+    {
+        float k = 0.7 + 0.6 * h4;
+        float vy = -0.3 + 0.6 * (h4 - 0.5);
+        vel = float3(gWind.x, vy, gWind.z) * k;
+        disp = float3(wo.x, vy * t, wo.y) * k;
+    }
 
-    float3 p = h * box + vel * t;
+    float3 p = h * box + disp;
     if (type > 1.5 && type < 2.5)
         p.xz += float2(sin(t * (0.7 + h4) + h.x * 30), cos(t * (0.5 + h4) + h.z * 30)) * 0.6;
     float3 rel = p - gCamPosTime.xyz;

@@ -28,9 +28,14 @@ void WeatherSystem::Init() {
     float interval = g_cfg.checkIntervalMin * 60.f;
     nextCheck_ = g_cfg.firstCheckSooner ? interval * (0.25f + 0.2f * Rand01()) : interval;
     fadeSec_ = g_cfg.fadeSeconds;
-    if (g_cfg.forceWeather[0]) {
-        pendingForce_ = true;
-        pendingForceKind_ = _stricmp(g_cfg.forceWeather, "snow") == 0 ? EventKind::Snow : EventKind::Normal;
+    const char* fw = g_cfg.forceWeather;
+    if (fw[0] && _stricmp(fw, "none") && _stricmp(fw, "off") && _stricmp(fw, "0") && _stricmp(fw, "false")) {
+        if (!_stricmp(fw, "snow")) pendingForceKind_ = EventKind::Snow;
+        else if (!_stricmp(fw, "storm") || !_stricmp(fw, "thunderstorm")) pendingForceKind_ = EventKind::Storm;
+        else if (!_stricmp(fw, "rain") || !_stricmp(fw, "normal") || !_stricmp(fw, "sandstorm") || !_stricmp(fw, "1"))
+            pendingForceKind_ = EventKind::Normal;
+        else { Log("ForceWeather=%s not recognised (rain, storm, snow) - ignored", fw); fw = ""; }
+        pendingForce_ = fw[0] != 0;
     }
     Log("weather: first roll in %.1f min, chance %.2f, snow share %.2f", nextCheck_ / 60.f, g_cfg.chance, g_cfg.snowChance);
 }
@@ -41,21 +46,63 @@ float WeatherSystem::Rand01() {
 }
 
 EventKind WeatherSystem::RollKind(int zone) {
-    if (zone == Zone_CityRuins && Rand01() < g_cfg.snowChance) return EventKind::Snow;
-    if (zone == Zone_CityRuins && Rand01() < g_cfg.stormChance) return EventKind::Storm;
+    bool cityRuins = zone == Zone_CityRuins || zone == Zone_ResistanceCamp;   // the camp shares the City Ruins sky
+    if (cityRuins && Rand01() < g_cfg.snowChance) return EventKind::Snow;
+    if (cityRuins && Rand01() < g_cfg.stormChance) return EventKind::Storm;
     return EventKind::Normal;
+}
+
+// critically damped spring towards a target (implicit, stable for any dt)
+static void Spring(float& x, float& v, float target, float omega, float dt) {
+    float f = 1.f + 2.f * dt * omega, oo = omega * omega, hoo = dt * oo, hhoo = dt * hoo;
+    float inv = 1.f / (f + hhoo);
+    float nx = (f * x + dt * v + hhoo * target) * inv;
+    v = (v + hoo * (target - x)) * inv;
+    x = nx;
+}
+
+void WeatherSystem::UpdateDynamics(float dt) {
+    bool storm = shownKind_ == EventKind::Storm || ZoneLook(zone_, shownKind_).sand > 0.f;
+    // intensity swells: a new target every 30-90 s; showers come and go
+    if ((swellTimer_ -= dt) <= 0.f) {
+        swellTimer_ = 30.f + 60.f * Rand01();
+        float r = Rand01();
+        swellTarget_ = storm ? 0.55f + 0.8f * r : 0.6f + 0.65f * r;
+    }
+    Spring(swell_, swellV_, swellTarget_, 0.09f, dt);
+    // gusts: every 2-7 s, quick
+    if ((gustTimer_ -= dt) <= 0.f) {
+        gustTimer_ = 2.f + 5.f * Rand01();
+        float amp = storm ? 0.55f : (shownKind_ == EventKind::Snow ? 0.3f : 0.4f);
+        gustTarget_ = 1.f + amp * (Rand01() * 2.f - 1.f) * (Rand01() < 0.2f ? 1.6f : 1.f);
+    }
+    Spring(gust_, gustV_, gustTarget_, 0.8f, dt);
+    // wind direction drifts a little
+    if ((veerTimer_ -= dt) <= 0.f) {
+        veerTimer_ = 20.f + 40.f * Rand01();
+        veerTarget_ = (Rand01() * 2.f - 1.f) * 0.3f;
+    }
+    Spring(veer_, veerV_, veerTarget_, 0.06f, dt);
+    if (!std::isfinite(swell_ + gust_ + veer_)) { swell_ = gust_ = 1.f; veer_ = 0.f; swellV_ = gustV_ = veerV_ = 0.f; }
 }
 
 void WeatherSystem::StartEvent(EventKind kind, float durationSec) {
     kind_ = kind;
     shownKind_ = kind;
     eventLeft_ = durationSec;
+    // weather builds in: start below average and let the first swell decide where it goes
+    swell_ = swellTarget_ = 0.7f; swellV_ = 0.f; swellTimer_ = 20.f + 20.f * Rand01();
+    gust_ = gustTarget_ = 1.f; gustV_ = 0.f;
+    audioSwellSent_ = 1.f;
+    nextFlash_ = 5.f + 10.f * Rand01();
+    eventAge_ = 0.f; eventDur_ = durationSec;
     Log("weather: event START kind=%s duration=%.1f min zone=%s", EventKindName(kind),
         durationSec / 60.f, ZoneName(zone_));
 }
 
 void WeatherSystem::ForceNext() {
     // cycle: rain -> thunderstorm -> snow -> clear (storm and snow are City Ruins looks)
+    testEvent_ = true;
     if (kind_ == EventKind::None) { fadeSec_ = 4.f; StartEvent(EventKind::Normal, 30 * 60.f); }
     else if (kind_ == EventKind::Normal) { fadeSec_ = 4.f; StartEvent(EventKind::Storm, 30 * 60.f); }
     else if (kind_ == EventKind::Storm) { fadeSec_ = 4.f; StartEvent(EventKind::Snow, 30 * 60.f); }
@@ -64,6 +111,7 @@ void WeatherSystem::ForceNext() {
 
 void WeatherSystem::ForceClear() {
     if (kind_ != EventKind::None) Log("weather: event cleared (hotkey)");
+    testEvent_ = true;
     fadeSec_ = 4.f;
     kind_ = EventKind::None;
     eventLeft_ = 0;
@@ -75,8 +123,8 @@ void WeatherSystem::CyclePreviewZone() {
 }
 
 const char* WeatherSystem::DescribeState(char* buf, size_t n) const {
-    snprintf(buf, n, "kind=%d shown=%d level=%.2f left=%.0fs nextRoll=%.0fs zone=%s suppress=%.2f pause=%.2f",
-             (int)kind_, (int)shownKind_, eventLevel_, eventLeft_, nextCheck_, ZoneName(zone_), suppress_, pauseVis_);
+    snprintf(buf, n, "kind=%d shown=%d level=%.2f left=%.0fs nextRoll=%.0fs zone=%s suppress=%.2f pause=%.2f swell=%.2f gust=%.2f",
+             (int)kind_, (int)shownKind_, eventLevel_, eventLeft_, nextCheck_, ZoneName(zone_), suppress_, pauseVis_, swell_, gust_);
     return buf;
 }
 
@@ -85,7 +133,13 @@ WeatherOutput WeatherSystem::Update(const GameState& gs, float dt, float opennes
     if (dt > 0.1f) dt = 0.1f;
     if (dt < 0.f) dt = 0.f;
 
-    int zone = gs.cameraValid ? ZoneAt(gs.camPos.x, gs.camPos.z) : Zone_None;
+    // zone under the player (camera as a fallback), committed only after it has held for a moment
+    int raw = Zone_None;
+    if (gs.cameraValid) raw = gs.playerValid ? ZoneAt(gs.playerPos.x, gs.playerPos.z) : ZoneAt(gs.camPos.x, gs.camPos.z);
+    if (raw == Zone_None || stableZone_ == Zone_None) { stableZone_ = raw; zoneHold_ = 0.f; }
+    else if (raw != stableZone_) { if ((zoneHold_ += dt) > 1.5f) { stableZone_ = raw; zoneHold_ = 0.f; } }
+    else zoneHold_ = 0.f;
+    int zone = stableZone_;
     if (previewZone_ > 0 && zone != Zone_None) zone = previewZone_;
     bool zoneOn = zone != Zone_None && g_cfg.zoneEnabled[zone];
     bool suppressed = IsSuppressed(gs) || !zoneOn;
@@ -118,12 +172,16 @@ WeatherOutput WeatherSystem::Update(const GameState& gs, float dt, float opennes
     if (!paused) {
         if (pendingForce_ && !suppressed) {
             pendingForce_ = false;
+            testEvent_ = true;
             fadeSec_ = 4.f;
             StartEvent(pendingForceKind_, 30 * 60.f);
         }
         if (kind_ != EventKind::None) {
-            eventLeft_ -= dt;
-            if (eventLeft_ <= 0.f) {
+            // time passes slowly while the weather is hidden (Bunker, cutscenes) so an event isn't lost unseen,
+            // but no event outlasts three times its length
+            eventLeft_ -= dt * (suppressed ? 0.25f : 1.f);
+            eventAge_ += dt;
+            if (eventLeft_ <= 0.f || eventAge_ > 3.f * eventDur_) {
                 Log("weather: event END (fading out over %.0f s)", fadeSec_);
                 kind_ = EventKind::None;
             }
@@ -135,6 +193,7 @@ WeatherOutput WeatherSystem::Update(const GameState& gs, float dt, float opennes
                 float r = Rand01();
                 Log("weather: roll %.3f vs chance %.3f in %s", r, g_cfg.chance, ZoneName(zone));
                 if (r < g_cfg.chance) {
+                    testEvent_ = false;
                     fadeSec_ = g_cfg.fadeSeconds;
                     float mn = g_cfg.minDurationMin * 60.f, mx = g_cfg.maxDurationMin * 60.f;
                     StartEvent(RollKind(zone), mn + (mx - mn) * Rand01());
@@ -153,12 +212,27 @@ WeatherOutput WeatherSystem::Update(const GameState& gs, float dt, float opennes
     // look
     int lookZone = zoneOn ? zone_ : Zone_None;
     Look zoneLook = LerpLook(zoneFrom_, ZoneLook(lookZone, shownKind_), smooth01(zoneBlend_));
-    float level = smooth01(eventLevel_) * suppress_;
+    // staged: the sky greys over and the wind picks up first, the precipitation follows; at the end the rain
+    // stops first and the sky clears afterwards
+    float level = smooth01(fminf(1.f, eventLevel_ * 1.5f)) * suppress_;
+    float precip = smooth01(clamp01((eventLevel_ - 0.3f) / 0.7f)) * suppress_;
     out.look = LerpLook(Look{}, zoneLook, level);
+    out.look.rain = zoneLook.rain * precip;
+    out.look.snow = zoneLook.snow * precip;
+    out.look.sand = zoneLook.sand * fminf(1.f, precip * 1.5f);   // dust rides the wind, so it comes in sooner
+    if (!paused) UpdateDynamics(dt);
+    if (shownKind_ != EventKind::None) {
+        out.look.rain *= swell_; out.look.snow *= swell_; out.look.sand *= swell_;
+        out.look.fogDensity *= 0.85f + 0.15f * swell_;            // heavier showers thicken the air
+        float wm = gust_ * (0.85f + 0.15f * swell_), c = cosf(veer_), s = sinf(veer_);
+        float wx = out.look.windX, wz = out.look.windZ;
+        out.look.windX = (wx * c - wz * s) * wm;
+        out.look.windZ = (wx * s + wz * c) * wm;
+    }
     // ground wetness accumulates while it rains and dries slowly afterwards (frozen while paused)
     if (!paused) {
         float wetTarget = smooth01(eventLevel_) * ZoneLook(lookZone, shownKind_).wet;
-        float quick = fadeSec_ < 10.f ? 0.15f : 1.f;   // hotkey-forced events build/dry fast for testing
+        float quick = testEvent_ ? 0.15f : 1.f;   // hotkey-forced events build/dry fast for testing
         wetAccum_ = approach(wetAccum_, wetTarget, dt, (wetTarget > wetAccum_ ? 50.f : 150.f) * quick);
     }
     out.groundWet = wetAccum_ * suppress_;
@@ -171,10 +245,14 @@ WeatherOutput WeatherSystem::Update(const GameState& gs, float dt, float opennes
     // also show a visible bolt somewhere in the distance, biased towards where the camera is looking.
     bool forced = forceStrike_;
     forceStrike_ = false;
-    if (!paused && ((zoneLook.lightning > 0.01f && level > 0.3f) || forced)) {
+    // rate of the zone we are heading into (not the crossfaded one, which can be ~0 and roll a huge gap)
+    float boltRate = ZoneLook(lookZone, shownKind_).lightning;
+    if (boltRate > 0.01f) nextFlash_ = fminf(nextFlash_, 180.f / boltRate);   // longest interval the roll below can give
+    if (!std::isfinite(nextFlash_)) nextFlash_ = 10.f;
+    if (!paused && ((boltRate > 0.01f && zoneLook.lightning > 0.01f && level > 0.3f) || forced)) {
         nextFlash_ -= dt;
         if (nextFlash_ <= 0.f || forced) {
-            nextFlash_ = 60.f / zoneLook.lightning * (0.5f + Rand01());
+            if (boltRate > 0.01f) nextFlash_ = 60.f / (boltRate * fmaxf(swell_, 0.5f)) * (0.5f + Rand01());   // busier at the peaks
             strikeT_ = 0.f;
             strikeHold_ = forced ? 1.5f : 0.f;
             lastStrikeForced_ = forced;   // debug strikes stay lit so they can be inspected
@@ -228,7 +306,7 @@ WeatherOutput WeatherSystem::Update(const GameState& gs, float dt, float opennes
     // snow cover: builds up slowly while it snows, melts afterwards (leaving the ground wet)
     if (!paused) {
         float snowTarget = smooth01(eventLevel_) * (ZoneLook(lookZone, shownKind_).snow > 0.f ? 1.f : 0.f);
-        float quickS = fadeSec_ < 10.f ? 0.12f : 1.f;   // hotkey-forced events: fast, for testing
+        float quickS = testEvent_ ? 0.12f : 1.f;   // hotkey-forced events: fast, for testing
         snowMelting_ = snowTarget < snowAccum_;
         snowAccum_ = approach(snowAccum_, snowTarget, dt, (snowMelting_ ? 200.f : 150.f) * quickS);
     }
@@ -236,7 +314,9 @@ WeatherOutput WeatherSystem::Update(const GameState& gs, float dt, float opennes
     out.snowMelting = snowMelting_;
     if (out.snowCover > 0.01f) out.active = true;
     // audio: discrete commands, the synth does the smooth morphing
-    wxa::Weather wantType = (shownKind_ != EventKind::None && kind_ != EventKind::None && zoneOn)
+    // the sound starts once the rain is about to arrive (not with the first grey in the sky)
+    wxa::Weather wantType = (shownKind_ != EventKind::None && kind_ != EventKind::None && zoneOn &&
+                             (audioOn_ || eventLevel_ >= 0.2f))
                                 ? ZoneLook(zone_, shownKind_).audio : wxa::Weather::None;
     bool wantOn = wantType != wxa::Weather::None;
     if (wantType != audioType_ || wantOn != audioOn_) {
@@ -244,9 +324,18 @@ WeatherOutput WeatherSystem::Update(const GameState& gs, float dt, float opennes
         out.audioType = wantType;
         out.audioIntensity = wantOn ? ZoneLook(zone_, shownKind_).audioIntensity : 0.f;
         // event start/end use the event fade; zone changes use a shorter crossfade
-        out.audioFade = (wantOn != audioOn_) ? fadeSec_ : 12.f;
+        out.audioFade = (wantOn != audioOn_) ? fadeSec_ * (wantOn ? 0.8f : 0.7f) : 12.f;
         audioType_ = wantType;
         audioOn_ = wantOn;
+        audioSwellSent_ = 1.f;
+    } else if (wantOn && eventLevel_ >= 1.f && !paused && fabsf(swell_ - audioSwellSent_) > 0.1f) {
+        // follow the swells: heavier showers sound heavier (the synth morphs over the fade)
+        audioSwellSent_ = swell_;
+        out.audioChanged = true;
+        out.audioQuiet = true;
+        out.audioType = wantType;
+        out.audioIntensity = clamp01(ZoneLook(zone_, shownKind_).audioIntensity * (0.72f + 0.28f * swell_));
+        out.audioFade = 8.f;
     }
     return out;
 }

@@ -12,7 +12,8 @@ static std::wstring IniPath() { return std::wstring(PluginDir()) + L"NieRWeather
 
 static const char* kDefaultIni =
     "; NieRWeather - occasional, zone-specific weather for NieR:Automata\n"
-    "; Changes take effect the next time the game starts.\n"
+    "; Most changes apply while the game runs (a few seconds after saving this file).\n"
+    "; Enabled and DrawMode need a game restart.\n"
     "\n"
     "[General]\n"
     "Enabled=1\n"
@@ -23,7 +24,8 @@ static const char* kDefaultIni =
     "FootstepVolume=1.0\n"
     "; Where weather is drawn: Auto (before the HUD if possible), BeforeUI, Present (on top of everything)\n"
     "DrawMode=Auto\n"
-    "; F9 = start the next weather type now, F10 = clear weather, F11 = cycle debug views\n"
+    "; F9 = start the next weather type now (rain -> storm -> snow -> clear), F10 = clear weather\n"
+    "; Debug keys: F11 = cycle debug views, F8 = preview another zone's look here, F7 = lightning strike\n"
     "Hotkeys=1\n"
     "; Write the game's render pass structure to the log (helps diagnose drawing problems)\n"
     "LogFrameStructure=1\n"
@@ -61,7 +63,7 @@ static const char* kDefaultIni =
     "CharacterWetness=1\n"
     "\n"
     "[Debug]\n"
-    "; Force an event at startup for testing: rain, snow (City Ruins look), or leave empty\n"
+    "; Force an event at startup for testing: rain, storm or snow (storm / snow are City Ruins looks), or leave empty\n"
     "ForceWeather=\n"
     "; 0 = off, 1 = show depth, 2 = show sky-openness / zone colour\n"
     "DebugView=0\n";
@@ -75,24 +77,42 @@ void WriteDefaultConfigIfMissing() {
     fclose(f);
 }
 
+// Value of a key with inline comments (; or #) and surrounding spaces removed; `def` if missing or empty.
+// Wide API so install paths outside the ANSI code page work.
 static std::string GetStr(const char* sec, const char* key, const char* def) {
-    std::wstring p = IniPath();
-    char path[MAX_PATH * 3];
-    WideCharToMultiByte(CP_ACP, 0, p.c_str(), -1, path, sizeof(path), nullptr, nullptr);
-    char buf[256];
-    GetPrivateProfileStringA(sec, key, def, buf, sizeof(buf), path);
-    return buf;
+    wchar_t wsec[64], wkey[64], wbuf[256];
+    MultiByteToWideChar(CP_UTF8, 0, sec, -1, wsec, 64);
+    MultiByteToWideChar(CP_UTF8, 0, key, -1, wkey, 64);
+    GetPrivateProfileStringW(wsec, wkey, L"", wbuf, 256, IniPath().c_str());
+    char buf[768];
+    WideCharToMultiByte(CP_UTF8, 0, wbuf, -1, buf, sizeof(buf), nullptr, nullptr);
+    std::string s = buf;
+    size_t c = s.find_first_of(";#");
+    if (c != std::string::npos) s.resize(c);
+    size_t b = s.find_first_not_of(" \t\r\n"), e = s.find_last_not_of(" \t\r\n");
+    s = b == std::string::npos ? std::string() : s.substr(b, e - b + 1);
+    return s.empty() ? std::string(def) : s;
 }
 static float GetF(const char* sec, const char* key, float def, float lo, float hi) {
-    char d[32];
-    snprintf(d, sizeof(d), "%g", def);
-    float v = (float)atof(GetStr(sec, key, d).c_str());
-    if (!std::isfinite(v)) v = def;
-    return v < lo ? lo : (v > hi ? hi : v);
+    std::string s = GetStr(sec, key, "");
+    if (s.empty()) return def;
+    char* end = nullptr;
+    float v = strtof(s.c_str(), &end);
+    if (end == s.c_str() || !std::isfinite(v)) {
+        Log("config: [%s] %s=%s is not a number - using %g", sec, key, s.c_str(), def);
+        return def;
+    }
+    float r = v < lo ? lo : (v > hi ? hi : v);
+    if (r != v) Log("config: [%s] %s=%g out of range - using %g", sec, key, v, r);
+    return r;
 }
 static bool GetB(const char* sec, const char* key, bool def) {
-    std::string s = GetStr(sec, key, def ? "1" : "0");
-    return !(s == "0" || _stricmp(s.c_str(), "false") == 0 || _stricmp(s.c_str(), "no") == 0 || _stricmp(s.c_str(), "off") == 0);
+    std::string s = GetStr(sec, key, "");
+    const char* v = s.c_str();
+    if (!_stricmp(v, "1") || !_stricmp(v, "true") || !_stricmp(v, "yes") || !_stricmp(v, "on")) return true;
+    if (!_stricmp(v, "0") || !_stricmp(v, "false") || !_stricmp(v, "no") || !_stricmp(v, "off")) return false;
+    if (!s.empty()) Log("config: [%s] %s=%s should be 1 or 0 - using %d", sec, key, v, (int)def);
+    return def;
 }
 
 void LoadConfig() {
@@ -126,6 +146,19 @@ void LoadConfig() {
     c.debugView = (int)GetF("Debug", "DebugView", 0.f, 0.f, 2.f);
     c.countContextCalls = GetB("Debug", "CountContextCalls", false);
     g_cfg = c;
+}
+
+static FILETIME g_iniTime = {};
+bool ReloadConfigIfChanged() {
+    WIN32_FILE_ATTRIBUTE_DATA fa;
+    if (!GetFileAttributesExW(IniPath().c_str(), GetFileExInfoStandard, &fa)) return false;
+    bool first = !(g_iniTime.dwLowDateTime | g_iniTime.dwHighDateTime);
+    if (CompareFileTime(&fa.ftLastWriteTime, &g_iniTime) == 0) return false;
+    g_iniTime = fa.ftLastWriteTime;
+    if (first) return false;   // just remember the time of the file loaded at startup
+    LoadConfig();
+    Log("config: NieRWeather.ini changed - reloaded (Enabled and DrawMode still need a restart)");
+    return true;
 }
 
 }  // namespace nw

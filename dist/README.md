@@ -6,7 +6,7 @@ Purely visual: no gameplay changes.
 | Zone | Weather | Sound |
 |---|---|---|
 | City Ruins | Rain showers, sometimes a **thunderstorm** with visible lightning bolts; **rare snow** (NieR Replicant callback) with light snow cover | light rain / storm + thunder / soft hush |
-| Resistance Camp | Overcast | low breeze |
+| Resistance Camp | Shares the City Ruins sky: the same rain, storm or snow, a little sheltered | as City Ruins, a little quieter |
 | Amusement Park | Night drizzle, haze | drizzle with metallic tinks |
 | Pascal's Village | Gentle rain | rain on wood, drips |
 | Desert | Sandstorm | gusting wind, grit |
@@ -14,11 +14,17 @@ Purely visual: no gameplay changes.
 | Flooded City | Sea storm with lightning | storm, surf, thunder |
 | Factory (off by default), Bunker, Tower, Copied City, underground areas | none | none |
 
-During rain the ground gets wet: darker, faintly reflective surfaces, and puddles on flat smooth ground that grow over about a minute of rain, reflect the scene (screen-space reflections) with raindrop ripples, and dry over a few minutes after the rain ends. Raindrops splash on visible flat ground (more in heavy rain, none under cover, not on the player character). 2B and a partner get soaked by the game's own wet-character effect while standing in the rain and dry off naturally afterwards (CharacterWetness). Measured cost of the whole weather pass: ~0.95 ms per frame at 2048x1280 in the heaviest storm.
+Weather is alive while it lasts: showers swell and ease over a minute or two (the sound follows), the wind gusts and
+slowly veers (rain slants with it), and storms flash more often at their peaks. Clouds and wind arrive before the rain
+does; at the end the rain stops first and the sky clears afterwards. Fog settles low: it is thickest near the ground and
+thins with height, so tall ruins rise out of it and the forest fills with ground mist. Thunder rolls in from the side the
+lightning struck.
+
+During rain the ground gets wet: darker, faintly reflective surfaces, and puddles on flat smooth ground that grow over about a minute of rain, reflect the scene (screen-space reflections) with raindrop ripples, and dry over a few minutes after the rain ends. Raindrops splash on visible flat ground (more in heavy rain, none indoors or under visible overhead cover, not on the player character). 2B and a partner get soaked by the game's own wet-character effect while standing in the rain and dry off naturally afterwards (CharacterWetness). Measured cost of the whole weather pass: ~1.1-1.3 ms per frame at 2048x1280 (snow with footprints, heavy storm).
 
 Weather is rolled every ~20 minutes of outdoor play (25% chance), lasts 5-15 minutes and fades in/out over 60 s.
 It never starts during cutscenes, movies, hacking, flight-unit sections or menus, and fades out quickly if one begins.
-In City Ruins, 10% of weather events are snow instead of rain, and 30% of the rain events are thunderstorms (SnowChance, StormChance). During snow, up-facing surfaces gradually whiten (patchy, then fuller) and melt into wet slush afterwards.
+In City Ruins, 10% of weather events are snow instead of rain, and 30% of the rain events are thunderstorms (SnowChance, StormChance). During snow, up-facing surfaces gradually whiten (patchy, then fuller, keeping the shadows of the ground beneath, with faint glints) and melt into wet slush afterwards. 2B leaves footprints in the snow that fill in again over a couple of minutes.
 
 ## Install
 
@@ -32,9 +38,10 @@ Uninstall: delete the `NieRWeather` folder.
 ## Settings (`NieRWeather.ini`)
 
 `[Schedule]` interval / chance / duration / fade / `SnowChance`; `[Zones]` per-zone on/off; `[Visual]` particle density and
-fog strength; `[General]` volume. Changes apply on the next game start.
+fog strength; `[General]` volume. Most changes apply a few seconds after saving the file, while the game runs
+(`Enabled` and `DrawMode` need a restart). Values may carry `;` comments.
 
-Hotkeys (`Hotkeys=1`):
+Hotkeys (`Hotkeys=1`; ignored while Alt, Ctrl or Shift is held, so overlay shortcuts like Alt+F10 don't trigger them):
 
 | Key | Action |
 |---|---|
@@ -62,6 +69,11 @@ Hotkeys (`Hotkeys=1`):
 - **Character wetness:** calls the game's WetObjectManager::SetWet(manager, level, slot) (the function the water system uses; it takes the manager's lock and validates the entity handle) every 2 s for the two local character slots while outdoors in rain; the game's own drying timer handles the rest.
 - **Wet footsteps:** steps are detected from the followed character's movement (stride from ground speed, airborne/landing from vertical speed). On wet ground, puddles (same puddle pattern as the shader, computed on the CPU) or snow cover, a procedural slap+droplets, splash+bubbles or crunch is mixed into the weather audio (WetFootsteps, FootstepVolume). Dry ground keeps only the game's own footsteps.
 - **Audio:** procedural synthesis (no samples) through XAudio2; ducks in menus/cutscenes, muffles under cover.
+- **Footprints:** while the followed character is grounded on snow cover, a print is placed every stride (left/right
+  alternating, stride length from speed). The last 48 go to the shader in four spatial groups; each is a boot-sized
+  hollow with a scuffed ring that fades as fresh snow fills it.
+- **Shader hot reload (development):** `tools/push_hlsl.py` writes the HLSL from `shaders.h` to `NieRWeather.hlsl`
+  next to the DLL; the running game recompiles it within a second (`--remove` returns to the built-in shaders).
 
 ## Build
 

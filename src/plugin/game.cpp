@@ -89,18 +89,11 @@ bool GameInit() {
     return ok;
 }
 
-static bool Readable(const void* p, size_t n) {
-    static const void* lastOk = nullptr;
-    static int sinceCheck = 0;
-    if (p == lastOk && ++sinceCheck < 240) return true;
-    sinceCheck = 0;
-    MEMORY_BASIC_INFORMATION mbi;
-    if (!p || !VirtualQuery(p, &mbi, sizeof(mbi))) return false;
-    if (mbi.State != MEM_COMMIT) return false;
-    if (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) return false;
-    if ((const uint8_t*)p + n > (const uint8_t*)mbi.BaseAddress + mbi.RegionSize) return false;
-    lastOk = p;
-    return true;
+// Copies game memory that may be freed under us (loading screens): ReadProcessMemory fails cleanly on unmapped pages
+// where a plain read would crash the game (no SEH with this toolchain).
+static bool SafeRead(const void* src, void* dst, size_t n) {
+    SIZE_T got = 0;
+    return src && ReadProcessMemory(GetCurrentProcess(), src, dst, n, &got) && got == n;
 }
 
 static bool MatNear(const float4x4& a, const float4x4& b) {
@@ -120,6 +113,8 @@ static bool Finite(const float4x4& m) {
     return true;
 }
 
+static void ReadCamera(GameState* s);
+
 bool GameReadState(GameState* s) {
     *s = GameState{};
     if (!g_sta) return false;
@@ -138,11 +133,16 @@ bool GameReadState(GameState* s) {
         if (stage != 1 && stage != 2) s->onlyOpenWorldRooms = false;
     }
     if (s->roomCount == 0) s->onlyOpenWorldRooms = false;
+    ReadCamera(s);
+    return true;
+}
 
+// followed character + camera matrices; the view, projection and their product must agree (rejects torn reads)
+static void ReadCamera(GameState* s) {
     // followed entity (player) position, sanity-checked against the camera
     const uint8_t* ent = *(const uint8_t* const*)(g_cameraGame + kCamFollowEntityOff);
-    if (ent && Readable(ent + kEntityPosOff, 16)) {
-        const float* pp = (const float*)(ent + kEntityPosOff);
+    float pp[3];
+    if (ent && SafeRead(ent + kEntityPosOff, pp, sizeof(pp))) {
         if (std::isfinite(pp[0]) && std::isfinite(pp[1]) && std::isfinite(pp[2])) {
             s->playerPos = {pp[0], pp[1], pp[2]};
             s->playerValid = true;
@@ -150,10 +150,11 @@ bool GameReadState(GameState* s) {
     }
 
     const uint8_t* inst = *(const uint8_t* const*)(g_cameraGame + kCamInstanceOff);
-    if (inst && Readable(inst, 0x100)) {
-        memcpy(&s->view, inst + 0x00, 64);
-        memcpy(&s->proj, inst + 0x40, 64);
-        memcpy(&s->viewProj, inst + 0x80, 64);
+    uint8_t cam[0xC0];
+    if (inst && SafeRead(inst, cam, sizeof(cam))) {
+        memcpy(&s->view, cam + 0x00, 64);
+        memcpy(&s->proj, cam + 0x40, 64);
+        memcpy(&s->viewProj, cam + 0x80, 64);
         float4x4 vp = Mul(s->view, s->proj);
         float4x4 inv;
         if (Finite(s->view) && Finite(s->proj) && MatNear(vp, s->viewProj) && Invert(s->view, &inv)) {
@@ -174,7 +175,6 @@ bool GameReadState(GameState* s) {
             if (!std::isfinite(s->farZ) || s->farZ <= 0) s->farZ = 1e6f;
         }
     }
-    return true;
 }
 
 bool GameWetAvailable() { return g_wetMgr && g_setWet; }

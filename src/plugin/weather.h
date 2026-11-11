@@ -22,6 +22,7 @@ struct WeatherOutput {
     bool audioChanged = false;
     wxa::Weather audioType = wxa::Weather::None;
     float audioIntensity = 0, audioFade = 0;
+    bool audioQuiet = false;  // intensity drift within an event (don't log)
     float thunderDelay = -1;  // >= 0: trigger thunder after this many seconds
     float thunderDistance = 0.8f;
 };
@@ -41,6 +42,7 @@ public:
 
 private:
     float Rand01();
+    void UpdateDynamics(float dt);   // swell / gust / veer random walks while an event is shown
     void StartEvent(EventKind kind, float durationSec);
     EventKind RollKind(int zone);
 
@@ -58,6 +60,10 @@ private:
     EventKind shownKind_ = EventKind::None;  // kind whose look is shown (kept during fade-out)
     float fadeSec_ = 60;                     // current event fade time
     bool pendingForce_ = false;
+    bool testEvent_ = false;  // hotkey / ForceWeather event: wetness and snow build and clear quickly
+    float eventAge_ = 0, eventDur_ = 0;
+    int stableZone_ = 0;      // zone with hysteresis (borders don't flicker as the camera swings)
+    float zoneHold_ = 0;
     EventKind pendingForceKind_ = EventKind::Normal;
     int previewZone_ = -1;
     float wetAccum_ = 0;
@@ -68,6 +74,11 @@ private:
     bool forceStrike_ = false;
     bool lastStrikeForced_ = false;
     float boltX_ = 0, boltY_ = 0, boltZ_ = 0, boltSeed_ = 0, boltDist_ = 0;
+    // within-event dynamics: slow swells of intensity, wind gusts, wind direction veer
+    float swell_ = 1, swellV_ = 0, swellTarget_ = 1, swellTimer_ = 0;
+    float gust_ = 1, gustV_ = 0, gustTarget_ = 1, gustTimer_ = 0;
+    float veer_ = 0, veerV_ = 0, veerTarget_ = 0, veerTimer_ = 0;
+    float audioSwellSent_ = 1;
     wxa::Weather audioType_ = wxa::Weather::None;
     bool audioOn_ = false;
     int lastLoggedZone_ = -1;

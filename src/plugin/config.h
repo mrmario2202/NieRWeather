@@ -42,6 +42,7 @@ struct Config {
 
 extern Config g_cfg;
 void LoadConfig();
+bool ReloadConfigIfChanged();   // re-reads NieRWeather.ini if it was saved since the last check
 void WriteDefaultConfigIfMissing();
 
 }  // namespace nw

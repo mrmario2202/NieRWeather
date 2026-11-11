@@ -1,4 +1,5 @@
 ﻿#include "render.h"
+#include <string>
 #include "audio_out.h"
 #include "footsteps.h"
 #include "config.h"
@@ -130,8 +131,8 @@ struct Renderer {
     ID3D11ShaderResourceView* openSRV = nullptr;
     ID3D11Texture2D* openPrev = nullptr;            // last frame's result: the brightness reference is persistent
     ID3D11ShaderResourceView* openPrevSRV = nullptr;
-    ID3D11Texture2D* openStaging[3] = {};
-    int openFrame = 0;
+    ID3D11Texture2D* openStaging[6] = {};   // readback FIFO: copies wait here until the GPU has finished them
+    int openFrame = 0, openHead = 0, openPending = 0, openMissed = 0;
     float openness = 1.f;      // smoothed
     float opennessRaw = 1.f;
 
@@ -142,6 +143,8 @@ struct Renderer {
     DsvCount dsvCounts[8] = {};
     int dsvCountN = 0;
     bool injectedThisFrame = false;
+    bool sceneBoundThisFrame = false;   // the HDR scene target was bound with the scene depth this frame
+    bool autoFallback = false;          // Present mode chosen automatically (switches back if the scene shows up)
     int framesInWorld = 0, beforeUIFrames = 0;
     bool usePresentMode = false;
 
@@ -154,11 +157,21 @@ struct Renderer {
     WeatherOutput wo{};
     double lastTime = 0;
     float time = 0;
+    double windOffX = 0, windOffZ = 0;   // integrated wind displacement for the particles
+    float mistFloor = 0;                 // world height the low mist settles on (follows the ground the player walks on)
+    bool mistInit = false;
     double lastStatusLog = 0;
     float wetTimer = 0;
     // footsteps
     bool stepHave = false;
     float3 stepPrev{};
+    // footprints in snow
+    struct Print { float x, y, z, yaw, t; };
+    Print prints[48] = {};
+    int printNext = 0;
+    float printClock = 0, fpAcc = 0, fpVy = 0, fpSide = 1;
+    bool fpHave = false;
+    float3 fpPrev{};
     float stepDist = 0, stepAir = 0, stepVy = 0, stepSpeed = 0;
     int stepCount = 0;
     int stepKinds[3] = {};
@@ -195,9 +208,9 @@ using D3DCompileFn = HRESULT(WINAPI*)(LPCVOID, SIZE_T, LPCSTR, const D3D_SHADER_
                                       ID3DBlob**, ID3DBlob**);
 static D3DCompileFn g_compile = nullptr;
 
-static ID3DBlob* Compile(const char* entry, const char* target) {
+static ID3DBlob* Compile(const char* src, size_t len, const char* entry, const char* target) {
     ID3DBlob *code = nullptr, *err = nullptr;
-    HRESULT hr = g_compile(kShaderSource, sizeof(kShaderSource) - 1, "NieRWeather.hlsl", nullptr, nullptr, entry, target,
+    HRESULT hr = g_compile(src, len, "NieRWeather.hlsl", nullptr, nullptr, entry, target,
                            D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &err);
     if (FAILED(hr)) {
         Log("shader %s failed: %s", entry, err ? (const char*)err->GetBufferPointer() : "?");
@@ -208,29 +221,71 @@ static ID3DBlob* Compile(const char* entry, const char* target) {
     return code;
 }
 
+// Compiles every shader from `src`; the live set is only replaced when all of them succeed.
+static bool BuildShaders(const char* src, size_t len) {
+    struct { const char* e; bool vs; IUnknown** out; } list[] = {
+        {"VS_Fullscreen", true, (IUnknown**)&R.vsFull}, {"VS_Particles", true, (IUnknown**)&R.vsPart},
+        {"PS_Atmosphere", false, (IUnknown**)&R.psAtmos}, {"PS_Particles", false, (IUnknown**)&R.psPart},
+        {"PS_Openness", false, (IUnknown**)&R.psOpen}, {"PS_DebugDepth", false, (IUnknown**)&R.psDbgDepth},
+        {"PS_DebugOpen", false, (IUnknown**)&R.psDbgOpen},
+    };
+    const int N = (int)(sizeof(list) / sizeof(list[0]));
+    IUnknown* made[8] = {};
+    bool ok = true;
+    for (int i = 0; i < N && ok; ++i) {
+        ID3DBlob* b = Compile(src, len, list[i].e, list[i].vs ? "vs_5_0" : "ps_5_0");
+        if (!b) { ok = false; break; }
+        HRESULT hr = list[i].vs
+            ? R.dev->CreateVertexShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, (ID3D11VertexShader**)&made[i])
+            : R.dev->CreatePixelShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, (ID3D11PixelShader**)&made[i]);
+        b->Release();
+        if (FAILED(hr)) { Log("render: create shader %s failed 0x%08lx", list[i].e, hr); ok = false; }
+    }
+    if (!ok) { for (auto*& m : made) if (m) m->Release(); return false; }
+    for (int i = 0; i < N; ++i) { if (*list[i].out) (*list[i].out)->Release(); *list[i].out = made[i]; }
+    return true;
+}
+
+// Developer aid: a NieRWeather.hlsl next to the DLL replaces the built-in shaders and is reloaded when it changes.
+static FILETIME g_hlslTime = {};
+static bool LoadShaderOverride(bool initial) {
+    std::wstring path = std::wstring(PluginDir()) + L"NieRWeather.hlsl";
+    WIN32_FILE_ATTRIBUTE_DATA fa;
+    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fa)) {
+        if (g_hlslTime.dwLowDateTime | g_hlslTime.dwHighDateTime) {   // override deleted: back to the built-in shaders
+            g_hlslTime = {};
+            bool ok = BuildShaders(kShaderSource, sizeof(kShaderSource) - 1);
+            Log("render: shader override removed, built-in shaders %s", ok ? "restored" : "FAILED");
+        }
+        return false;
+    }
+    if (!initial && CompareFileTime(&fa.ftLastWriteTime, &g_hlslTime) == 0) return false;
+    g_hlslTime = fa.ftLastWriteTime;
+    FILE* f = _wfopen(path.c_str(), L"rb");
+    if (!f) return false;
+    std::string src;
+    char buf[8192];
+    size_t n;
+    while ((n = fread(buf, 1, sizeof(buf), f)) > 0) src.append(buf, n);
+    fclose(f);
+    bool ok = !src.empty() && BuildShaders(src.data(), src.size());
+    Log("render: shader override NieRWeather.hlsl %s", ok ? "loaded" : "FAILED (keeping previous shaders)");
+    return ok;
+}
+
+static constexpr UINT kFrameCBSize = 2048;   // FrameCB (checked below)
+
 static bool CreatePipeline() {
     HMODULE dc = LoadLibraryExW(L"d3dcompiler_47.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (!dc) { Log("render: d3dcompiler_47.dll not found"); return false; }
     g_compile = (D3DCompileFn)GetProcAddress(dc, "D3DCompile");
     if (!g_compile) return false;
 
-    struct { const char* e; bool vs; void** out; } list[] = {
-        {"VS_Fullscreen", true, (void**)&R.vsFull}, {"VS_Particles", true, (void**)&R.vsPart},
-        {"PS_Atmosphere", false, (void**)&R.psAtmos}, {"PS_Particles", false, (void**)&R.psPart},
-        {"PS_Openness", false, (void**)&R.psOpen}, {"PS_DebugDepth", false, (void**)&R.psDbgDepth},
-        {"PS_DebugOpen", false, (void**)&R.psDbgOpen},
-    };
-    for (auto& s : list) {
-        ID3DBlob* b = Compile(s.e, s.vs ? "vs_5_0" : "ps_5_0");
-        if (!b) return false;
-        HRESULT hr = s.vs ? R.dev->CreateVertexShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, (ID3D11VertexShader**)s.out)
-                          : R.dev->CreatePixelShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, (ID3D11PixelShader**)s.out);
-        b->Release();
-        if (FAILED(hr)) { Log("render: create shader %s failed 0x%08lx", s.e, hr); return false; }
-    }
+    if (!BuildShaders(kShaderSource, sizeof(kShaderSource) - 1)) return false;
+    LoadShaderOverride(true);
 
     D3D11_BUFFER_DESC bd = {};
-    bd.ByteWidth = 512;
+    bd.ByteWidth = kFrameCBSize;
     bd.Usage = D3D11_USAGE_DYNAMIC;
     bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
     bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
@@ -504,7 +559,72 @@ struct alignas(16) FrameCB {
     float bolt0[4];   // xyz bolt base (camera height, far away), w intensity
     float bolt1[4];   // x seed, y distance
     float snow[4];    // x cover, y melting
+    float windOff[4]; // xz integrated wind displacement (m)
+    float mist[4];    // x mist floor height, y falloff (1/m), z even share
+    float printBounds[4];      // xz min, xz max of the live footprints
+    float printGroup[4][4];    // the same per group of 12 consecutive prints (a stretch of the trail)
+    float printPos[48][4];     // xyz
+    float printDir[48][4];     // xy = cos/sin of heading, z = strength
 };
+
+// footprints fade as fresh snow fills them in
+static void FillFootprints(FrameCB& f) {
+    float mnx = 1e9f, mnz = 1e9f, mxx = -1e9f, mxz = -1e9f;
+    float g[4][4];
+    for (auto& b : g) { b[0] = b[1] = 1e9f; b[2] = b[3] = -1e9f; }
+    for (int i = 0; i < 48; ++i) {
+        const auto& p = R.prints[i];
+        float age = R.printClock - p.t;
+        float a = p.t > 0.f ? 1.f - smooth01((age - 50.f) / 70.f) : 0.f;
+        a *= smooth01(age / 0.25f);   // pressed in as the foot lands
+        f.printPos[i][0] = p.x; f.printPos[i][1] = p.y; f.printPos[i][2] = p.z;
+        f.printDir[i][0] = cosf(p.yaw); f.printDir[i][1] = sinf(p.yaw); f.printDir[i][2] = a;
+        if (a > 0.f) {
+            mnx = fminf(mnx, p.x); mnz = fminf(mnz, p.z); mxx = fmaxf(mxx, p.x); mxz = fmaxf(mxz, p.z);
+            float* b = g[i / 12];
+            b[0] = fminf(b[0], p.x); b[1] = fminf(b[1], p.z); b[2] = fmaxf(b[2], p.x); b[3] = fmaxf(b[3], p.z);
+        }
+    }
+    const float pad = 0.45f;   // print + scuffed ring radius
+    f.printBounds[0] = mnx - pad; f.printBounds[1] = mnz - pad; f.printBounds[2] = mxx + pad; f.printBounds[3] = mxz + pad;
+    for (int k = 0; k < 4; ++k) {
+        f.printGroup[k][0] = g[k][0] - pad; f.printGroup[k][1] = g[k][1] - pad;
+        f.printGroup[k][2] = g[k][2] + pad; f.printGroup[k][3] = g[k][3] + pad;
+    }
+}
+
+// Footprints: one per stride while the followed character is on the ground and there is snow cover, left / right
+// alternating. Independent of the (optional) footstep sounds.
+static void UpdateFootprints(float dt) {
+    const GameState& gs = R.gs;
+    if (IsPausedUI(gs) || dt <= 0.f) return;
+    R.printClock += dt;
+    if (!gs.playerValid || IsSuppressed(gs) || R.wo.snowCover < 0.15f || R.wo.snowMelting) { R.fpHave = false; return; }
+    float3 p = gs.playerPos;
+    if (!R.fpHave) { R.fpPrev = p; R.fpHave = true; R.fpAcc = 0.f; R.fpVy = 0.f; return; }
+    float dx = p.x - R.fpPrev.x, dy = p.y - R.fpPrev.y, dz = p.z - R.fpPrev.z;
+    R.fpPrev = p;
+    if (dx * dx + dy * dy + dz * dz > 9.f) { R.fpAcc = 0.f; return; }   // teleport / respawn
+    R.fpVy = approach(R.fpVy, dy / dt, dt, 0.08f);
+    if (fabsf(R.fpVy) > 1.5f) { R.fpAcc = 0.f; return; }                // jumping / falling / gliding
+    float h = sqrtf(dx * dx + dz * dz);
+    if (h < 1e-5f) return;
+    R.fpAcc += h;
+    float stride = fminf(fmaxf(0.5f + 0.1f * (h / dt), 0.55f), 1.4f);   // longer strides when running
+    if (R.fpAcc < stride) return;
+    R.fpAcc = 0.f;
+    R.fpSide = -R.fpSide;
+    float yaw = atan2f(dz, dx);
+    auto& pr = R.prints[R.printNext];
+    R.printNext = (R.printNext + 1) % 48;
+    pr.x = p.x - sinf(yaw) * 0.11f * R.fpSide;
+    pr.z = p.z + cosf(yaw) * 0.11f * R.fpSide;
+    pr.y = p.y;
+    pr.yaw = yaw;
+    pr.t = R.printClock;
+}
+
+static_assert(sizeof(FrameCB) <= kFrameCBSize, "FrameCB too large for the constant buffer");
 
 static void UploadCB(const FrameCB& f) {
     D3D11_MAPPED_SUBRESOURCE m;
@@ -515,17 +635,23 @@ static void UploadCB(const FrameCB& f) {
 }
 
 static void ReadOpenness() {
-    // copy current result, read the one from 2 frames ago without stalling
-    int i = R.openFrame % 3;
-    R.ctx->CopyResource(R.openStaging[i], R.openTex);
-    if (R.openFrame >= 2) {
-        int j = (R.openFrame + 1) % 3;
+    // Read back every finished copy, oldest first, without stalling; then queue this frame's result in a free slot.
+    // A GPU running several frames behind just means more copies in flight (a fixed 2-frame slot would never be ready).
+    const int N = (int)(sizeof(R.openStaging) / sizeof(R.openStaging[0]));
+    while (R.openPending > 0) {
         D3D11_MAPPED_SUBRESOURCE m;
-        if (SUCCEEDED(R.ctx->Map(R.openStaging[j], 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m))) {
-            float v = *(const float*)m.pData;
-            R.ctx->Unmap(R.openStaging[j], 0);
-            if (std::isfinite(v)) R.opennessRaw = clamp01(v);
-        }
+        if (FAILED(R.ctx->Map(R.openStaging[R.openHead], 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m))) break;
+        float v = *(const float*)m.pData;
+        R.ctx->Unmap(R.openStaging[R.openHead], 0);
+        if (std::isfinite(v)) R.opennessRaw = clamp01(v);
+        R.openHead = (R.openHead + 1) % N;
+        --R.openPending;
+    }
+    if (R.openPending < N) {
+        R.ctx->CopyResource(R.openStaging[(R.openHead + R.openPending) % N], R.openTex);
+        ++R.openPending;
+    } else {
+        ++R.openMissed;
     }
     ++R.openFrame;
 }
@@ -536,6 +662,7 @@ static void RenderWeather(ID3D11RenderTargetView* targetRTV, ID3D11Texture2D* ta
     const WeatherOutput& wo = R.wo;
     if (!wo.active && R.debugView == 0) return;
     if (!R.gs.cameraValid) return;
+    if (targetTex == R.sceneTex && !R.linSRV) return;   // linear depth not found yet (e.g. right after a resize)
     if (!EnsureSceneCopy(targetTex)) return;
 
     t_inOurCode = true;
@@ -571,6 +698,9 @@ static void RenderWeather(ID3D11RenderTargetView* targetRTV, ID3D11Texture2D* ta
     f.bolt0[0] = wo.boltX; f.bolt0[1] = wo.boltY; f.bolt0[2] = wo.boltZ; f.bolt0[3] = wo.boltIntensity;
     f.bolt1[0] = wo.boltSeed; f.bolt1[1] = wo.boltDist; f.bolt1[2] = wo.boltDebug ? 1.f : 0.f;
     f.snow[0] = clamp01(wo.snowCover * cover); f.snow[1] = wo.snowMelting ? 1.f : 0.f;
+    f.windOff[0] = (float)R.windOffX; f.windOff[2] = (float)R.windOffZ;
+    f.mist[0] = R.mistFloor; f.mist[1] = fmaxf(L.fogFalloff, 0.f); f.mist[2] = clamp01(L.fogEven);
+    FillFootprints(f);
     if (wo.snowMelting) f.wet[0] = fmaxf(f.wet[0], clamp01(wo.snowCover * 0.6f * cover));   // melting snow leaves the ground wet
     f.player[0] = gs.playerPos.x; f.player[1] = gs.playerPos.y; f.player[2] = gs.playerPos.z; f.player[3] = gs.playerValid ? 1.f : 0.f;
     f.camPosTime[0] = gs.camPos.x; f.camPosTime[1] = gs.camPos.y; f.camPosTime[2] = gs.camPos.z; f.camPosTime[3] = R.time;
@@ -674,6 +804,8 @@ static void RenderWeather(ID3D11RenderTargetView* targetRTV, ID3D11Texture2D* ta
 
     // 4) debug views
     if (R.debugView == 1 || R.debugView == 2) {
+        oOMSetRT(R.ctx, 1, &targetRTV, nullptr);
+        R.ctx->OMSetDepthStencilState(R.dsOff, 0);
         R.ctx->OMSetBlendState(R.blendOff, nullptr, 0xffffffff);
         R.ctx->VSSetShader(R.vsFull, nullptr, 0);
         R.ctx->PSSetShader(R.debugView == 1 ? R.psDbgDepth : R.psDbgOpen, nullptr, 0);
@@ -740,7 +872,7 @@ static void OnBind(UINT n, ID3D11RenderTargetView* const* rtvs, ID3D11DepthStenc
     if (dsv) { dsv->GetResource(&ds); ds->Release(); }
     LogBind(rt0, dsv);
 
-    if (!R.usePresentMode && R.backbuffer && rt0) {
+    if (R.backbuffer && rt0) {
         ID3D11Texture2D* t = nullptr;
         if (SUCCEEDED(rt0->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&t))) {
             D3D11_TEXTURE2D_DESC d;
@@ -769,10 +901,18 @@ static void OnBind(UINT n, ID3D11RenderTargetView* const* rtvs, ID3D11DepthStenc
                     R.sceneRTV = rtvs[0];
                     R.sceneRTV->AddRef();
                 }
-            } else if (half && !R.injectedThisFrame && R.sceneRTV && R.sceneTex) {
-                R.injectedThisFrame = true;
-                ++R.sceneFrames;
-                RenderWeather(R.sceneRTV, R.sceneTex);
+                R.sceneBoundThisFrame = true;
+            } else if (half && !R.injectedThisFrame && R.sceneBoundThisFrame && R.sceneRTV && R.sceneTex) {
+                // only into a scene the game actually rendered this frame (menus can blur a stale buffer)
+                if (R.usePresentMode && R.autoFallback) {
+                    R.usePresentMode = R.autoFallback = false;
+                    Log("render: HDR scene injection point found - drawing before the HUD again");
+                }
+                if (!R.usePresentMode) {
+                    R.injectedThisFrame = true;
+                    ++R.sceneFrames;
+                    RenderWeather(R.sceneRTV, R.sceneTex);
+                }
             }
             t->Release();
         }
@@ -987,8 +1127,11 @@ static void PollHotkeys() {
     GetWindowThreadProcessId(fg, &pid);
     if (pid != GetCurrentProcessId()) return;
     const int keys[5] = {VK_F9, VK_F10, VK_F11, VK_F8, VK_F7};
+    // Alt/Ctrl/Shift + F-key chords belong to overlays and recorders (Alt+F10 = NVIDIA "save replay")
+    bool mod = (GetAsyncKeyState(VK_MENU) | GetAsyncKeyState(VK_CONTROL) | GetAsyncKeyState(VK_SHIFT)) & 0x8000;
     for (int i = 0; i < 5; ++i) {
         bool down = (GetAsyncKeyState(keys[i]) & 0x8000) != 0;
+        if (mod && down) { R.keyDown[i] = true; continue; }   // swallow: no action now, none on release either
         if (down && !R.keyDown[i]) {
             if (i == 0) g_weather.ForceNext();
             if (i == 1) g_weather.ForceClear();
@@ -1005,25 +1148,48 @@ static void FrameUpdate() {
     float dt = R.lastTime > 0 ? (float)(now - R.lastTime) : 0.f;
     R.lastTime = now;
     R.time += dt;
-    if (R.time > 3600.f) R.time -= 3600.f;  // keep float precision for particle motion
+    if (R.time > 3600.f) { R.time -= 3600.f; R.windOffX = R.windOffZ = 0; }  // keep float precision for particle motion
 
     GameReadState(&R.gs);
     PollHotkeys();
+    static float hlslPoll = 0;
+    hlslPoll += dt;
+    if (hlslPoll > 1.f && R.cb) {
+        hlslPoll = 0;
+        LoadShaderOverride(false);
+        if (ReloadConfigIfChanged()) R.debugView = g_cfg.debugView;
+    }
     R.openness = approach(R.openness, R.opennessRaw, dt, 0.6f);
     R.wo = g_weather.Update(R.gs, dt, R.openness);
+    if (R.gs.cameraValid) {
+        // mist floor: drops quickly to new low ground, rises only slowly (climbing a tower leaves the mist below)
+        float ground = R.gs.playerValid ? R.gs.playerPos.y : R.gs.camPos.y - 1.6f;
+        if (std::isfinite(ground)) {
+            if (!R.mistInit || fabsf(ground - R.mistFloor) > 150.f) { R.mistFloor = ground; R.mistInit = true; }
+            else R.mistFloor = approach(R.mistFloor, ground, dt, ground > R.mistFloor ? 60.f : 6.f);
+        }
+    }
+    R.windOffX += R.wo.look.windX * dt;
+    R.windOffZ += R.wo.look.windZ * dt;
 
     if (auto* s = Synth()) {
         if (R.wo.audioChanged) {
             s->setWeather(R.wo.audioType, R.wo.audioIntensity, R.wo.audioFade);
-            Log("audio -> %s intensity %.2f fade %.0fs", wxa::weatherName(R.wo.audioType), R.wo.audioIntensity, R.wo.audioFade);
+            if (!R.wo.audioQuiet)
+                Log("audio -> %s intensity %.2f fade %.0fs", wxa::weatherName(R.wo.audioType), R.wo.audioIntensity, R.wo.audioFade);
         }
         s->setMasterGain(g_cfg.volume);
         s->setDuck(R.wo.audioDuck, R.wo.audioDuck > 0.5f ? 0.3f : 1.5f);
         s->setMuffle(1.f - R.openness, 1.0f);
-        if (R.wo.thunderDelay >= 0.f) AudioScheduleThunder(R.wo.thunderDelay, R.wo.thunderDistance);
+        if (R.wo.thunderDelay >= 0.f) AudioScheduleThunder(R.wo.thunderDelay, R.wo.thunderDistance, R.wo.boltX, R.wo.boltZ);
     }
-    AudioTick(dt);
+    {
+        float4x4 iv;
+        bool okv = R.gs.cameraValid && Invert(R.gs.view, &iv);   // row 0 of view->world = camera right
+        AudioTick(dt, R.gs.camPos.x, R.gs.camPos.z, okv ? iv.m[0][0] : 0.f, okv ? iv.m[0][2] : 0.f);
+    }
     UpdateFootsteps(dt);
+    UpdateFootprints(dt);
 
     // characters get soaked through the game's own wetness system while standing in the rain
     if (g_cfg.characterWetness && GameWetAvailable()) {
@@ -1038,10 +1204,11 @@ static void FrameUpdate() {
     }
 
     if (R.gs.worldLoaded && R.gs.cameraValid && R.gs.roomCount > 0) {
-        ++R.framesInWorld;
+        if (!IsPausedUI(R.gs) && !IsSuppressed(R.gs)) ++R.framesInWorld;   // menus / cutscenes may not render the 3D pass
         if (R.framesInWorld == 600 && g_cfg.logFrameStructure) { R.logFramesLeft = 2; Log("---- frame structure (2 frames) ----"); }
         if (g_cfg.drawMode == DrawMode::Auto && !R.usePresentMode && R.framesInWorld == 900 && R.sceneFrames == 0) {
             R.usePresentMode = true;
+            R.autoFallback = true;
             Log("render: HDR scene injection point not found - switching to Present mode (weather will draw over the HUD)");
         }
     }
@@ -1053,7 +1220,9 @@ static void FrameUpdate() {
             R.gs.roomCount, R.gs.roomCount ? R.gs.rooms[0].id : 0, R.openness, R.linSRV ? "yes" : "no",
             R.usePresentMode ? "present" : "scene", R.sceneFrames, g_weather.DescribeState(buf, sizeof(buf)));
         Log("player: valid=%d pos=(%.1f %.1f %.1f) | wet system %s, calls %d", (int)R.gs.playerValid, R.gs.playerPos.x, R.gs.playerPos.y, R.gs.playerPos.z, GameWetAvailable() ? "found" : "missing", R.wetCalls);
-        if (R.gpuMsN) Log("gpu: weather pass avg %.3f ms, max %.3f ms over %d frames", R.gpuMsSum / R.gpuMsN, R.gpuMsMax, R.gpuMsN);
+        if (R.gpuMsN) Log("gpu: weather pass avg %.3f ms, max %.3f ms over %d frames%s", R.gpuMsSum / R.gpuMsN, R.gpuMsMax, R.gpuMsN,
+                          R.openMissed ? " (openness readback fell behind)" : "");
+        R.openMissed = 0;
         R.gpuMsSum = 0; R.gpuMsN = 0; R.gpuMsMax = 0;
     }
 }
@@ -1126,6 +1295,7 @@ static void EndFrame() {
     if (best >= 0 && R.dsvCounts[best].draws > 50) ChooseDepth(R.dsvCounts[best].res);
     R.dsvCountN = 0;
     R.injectedThisFrame = false;
+    R.sceneBoundThisFrame = false;
     if (R.logFramesLeft > 0) { Log("  [frame] draws=%d | PRESENT", R.logDrawsSinceBind); --R.logFramesLeft; DumpSlotCounters(R.ctx); }
     else if (g_cfg.countContextCalls && (R.openFrame % 300) == 5) DumpSlotCounters(R.ctx);
     R.logDrawsSinceBind = 0;
