@@ -1,0 +1,69 @@
+#include "../src/plugin/weather.h"
+#include "../src/plugin/config.h"
+#include <cstdio>
+#include <cstdlib>
+#include <limits>
+
+namespace nw { Config g_cfg; }
+using namespace nw;
+static void check(bool ok, const char* message) {
+    if (!ok) { std::fprintf(stderr, "FAIL: %s\n", message); std::exit(1); }
+}
+static GameState world() {
+    GameState gs;
+    gs.valid = gs.worldLoaded = gs.cameraValid = gs.playerValid = gs.onlyOpenWorldRooms = true;
+    gs.playerPos = {100.2f, 0.6f, 91.5f}; gs.camPos = {100.f, 2.2f, 91.f};
+    for (int i = 0; i < 4; ++i) gs.view.m[i][i] = gs.proj.m[i][i] = gs.viewProj.m[i][i] = 1.f;
+    return gs;
+}
+static WeatherOutput tick(WeatherSystem& weather, const GameState& gs, int frames) {
+    WeatherOutput out;
+    for (int i = 0; i < frames; ++i) out = weather.Update(gs, 0.1f, 1.f);
+    check(std::isfinite(out.look.rain + out.look.snow + out.look.sand + out.groundWet + out.snowCover), "finite simulation");
+    return out;
+}
+int main() {
+    auto gs = world();
+    check(ZoneAt(gs.playerPos.x, gs.playerPos.z) == Zone_CityRuins, "real City Ruins grid fixture");
+    check(ZoneAt(std::numeric_limits<float>::max(), 0) == Zone_None, "huge coordinates safely outside grid");
+    check(ZoneAt(0, std::numeric_limits<float>::quiet_NaN()) == Zone_None, "invalid coordinates outside grid");
+    g_cfg = Config{}; g_cfg.chance = 0;
+    WeatherSystem weather; weather.Init(); weather.Force(EventKind::Storm);
+    auto before = tick(weather, gs, 150);
+    check(before.look.rain > 0.1f && before.groundWet > 0.1f, "forced rain develops wetness");
+    auto paused = gs; paused.sta0 = sta::PAUSE;
+    auto held = tick(weather, paused, 100);
+    check(held.look.rain == before.look.rain && held.groundWet == before.groundWet, "menu freezes weather and wetness");
+    check(held.audioDuck == 1.f && held.particleVis < 0.001f, "menu ducks sound and particles");
+    tick(weather, gs, 30);
+    g_cfg.lightningFlashes = false;
+    weather.ForceStrike(); auto bolt = weather.Update(gs, 0.1f, 1.f);
+    check(bolt.flash == 0 && bolt.boltIntensity > 0 && bolt.thunderDelay >= 0, "flash toggle preserves bolt and thunder");
+    g_cfg.lightningFlashes = true; g_cfg.lightningBolts = false;
+    weather.ForceStrike(); auto flash = weather.Update(gs, 0.1f, 1.f);
+    check(flash.flash > 0 && flash.boltIntensity == 0 && flash.thunderDelay >= 0, "bolt toggle preserves flash and thunder");
+    auto cutscene = gs; cutscene.sta0 = sta::EVENT;
+    weather.ForceStrike(); auto hidden = weather.Update(cutscene, 0.1f, 1.f);
+    check(hidden.flash == 0 && hidden.boltIntensity == 0 && hidden.thunderDelay < 0, "no new lightning or flash floor in cutscenes");
+    hidden = weather.Update(gs, std::numeric_limits<float>::quiet_NaN(), 1.f);
+    check(std::isfinite(hidden.look.rain + hidden.groundWet), "nonfinite dt cannot poison simulation");
+    weather.ForceClear(); auto clear = tick(weather, gs, 1500);
+    check(clear.look.rain == 0 && clear.groundWet < 0.01f, "clear weather dries ground");
+    weather.ForceStrike(); auto clearFlash = weather.Update(gs, 0.1f, 1.f);
+    check(clearFlash.flash > 0 && clearFlash.boltIntensity == 0 && clearFlash.active,
+          "flash-only debug strike activates rendering even in dry clear weather");
+    g_cfg = Config{}; g_cfg.chance = 1.f; g_cfg.firstCheckSooner = false;
+    g_cfg.checkIntervalMin = 0.5f; g_cfg.minDurationMin = g_cfg.maxDurationMin = 0.5f; g_cfg.fadeSeconds = 1.f;
+    WeatherSystem schedule; schedule.Init();
+    tick(schedule, paused, 400); // a paused minute must not consume the roll timer
+    auto early = tick(schedule, gs, 290);
+    check(early.look.rain == 0 && early.look.snow == 0, "pause does not consume schedule time");
+    auto started = tick(schedule, gs, 40);
+    check(started.look.rain > 0 || started.look.snow > 0, "eligible play starts a guaranteed scheduled event");
+    g_cfg = Config{}; g_cfg.chance = 0; g_cfg.zoneEnabled[Zone_CityRuins] = false;
+    WeatherSystem disabled; disabled.Init(); disabled.Force(EventKind::Storm); disabled.ForceStrike();
+    auto off = tick(disabled, gs, 200);
+    check(off.look.rain == 0 && off.flash == 0 && off.boltIntensity == 0 && off.audioType == wxa::Weather::None,
+          "disabled zone hides weather, including lightning");
+    std::puts("PASS: scheduling, pause, cutscenes, lightning controls, clearing and coordinate guards");
+}

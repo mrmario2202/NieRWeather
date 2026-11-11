@@ -30,9 +30,12 @@ static std::vector<uint8_t>& Grid() {
 
 int ZoneAt(float x, float z) {
     if (!std::isfinite(x) || !std::isfinite(z)) return Zone_None;
-    int i = (int)floorf((x - kZoneGridX0) / kZoneGridCell);
-    int j = (int)floorf((z - kZoneGridZ0) / kZoneGridCell);
-    if (i < 0 || j < 0 || i >= kZoneGridW || j >= kZoneGridH) return Zone_None;
+    float fi = floorf((x - kZoneGridX0) / kZoneGridCell);
+    float fj = floorf((z - kZoneGridZ0) / kZoneGridCell);
+    // Check in float space before conversion: extreme finite coordinates can
+    // overflow an int during a bad/transitioning camera read.
+    if (fi < 0 || fj < 0 || fi >= kZoneGridW || fj >= kZoneGridH) return Zone_None;
+    int i = (int)fi, j = (int)fj;
     return Grid()[j * kZoneGridW + i];
 }
 

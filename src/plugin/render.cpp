@@ -433,6 +433,14 @@ static void ChooseDepth(ID3D11Resource* res) {
     ID3D11Texture2D* tex = nullptr;
     if (FAILED(res->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&tex))) return;
     if (tex == R.depthTex) { tex->Release(); return; }
+    // Linear depth belongs to the old scene-depth generation. Relearn it from
+    // this replacement's draw calls before reconstructing any world surfaces.
+    SafeRelease(R.linSRV);
+    SafeRelease(R.linCopy);
+    SafeRelease(R.linTex);
+    R.linCand = nullptr;
+    R.linCandDraws = 0;
+    R.noLinFrames = 0;
     SafeRelease(R.depthSRV);
     SafeRelease(R.depthCopy);
     SafeRelease(R.depthTex);
@@ -1387,9 +1395,14 @@ static void CaptureBackbuffer(const std::wstring& path) {
     auto put32 = [&](int o, uint32_t v) { hd[o] = (uint8_t)v; hd[o + 1] = (uint8_t)(v >> 8); hd[o + 2] = (uint8_t)(v >> 16); hd[o + 3] = (uint8_t)(v >> 24); };
     put32(2, 54 + (uint32_t)img.size()); put32(10, 54); put32(14, 40); put32(18, w); put32(22, h);
     hd[26] = 1; hd[28] = 24; put32(34, (uint32_t)img.size());
-    fwrite(hd, 1, 54, out);
-    fwrite(img.data(), 1, img.size(), out);
-    fclose(out);
+    const bool headerWritten = fwrite(hd, 1, 54, out) == 54;
+    const bool pixelsWritten = fwrite(img.data(), 1, img.size(), out) == img.size();
+    const bool closed = fclose(out) == 0;
+    if (!headerWritten || !pixelsWritten || !closed) {
+        DeleteFileW(path.c_str());
+        Log("shot: write failed %ls", path.c_str());
+        return;
+    }
     Log("shot: %ls (%ux%u)", path.c_str(), w, h);
 }
 

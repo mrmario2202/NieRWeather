@@ -1,4 +1,4 @@
-# Real XAudio2 fault injection in a standalone muted process; requires an output device.
+# Real XAudio2 recovery in isolated muted processes; requires an output device.
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $zig = Join-Path $env:LOCALAPPDATA 'zig\zig-x86_64-windows-0.17.1\zig.exe'
@@ -11,3 +11,5 @@ if ($LASTEXITCODE) { throw 'recovery check compile failed' }
 if ($LASTEXITCODE) { throw 'recovery check failed' }
 & $exe shutdown
 if ($LASTEXITCODE) { throw 'shutdown check failed' }
+& $exe initial
+if ($LASTEXITCODE) { throw 'initial engine failure check failed' }

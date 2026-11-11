@@ -137,6 +137,7 @@ const char* WeatherSystem::DescribeState(char* buf, size_t n) const {
 
 WeatherOutput WeatherSystem::Update(const GameState& gs, float dt, float openness) {
     WeatherOutput out;
+    if (!std::isfinite(dt)) dt = 0.f;
     if (dt > 0.1f) dt = 0.1f;
     if (dt < 0.f) dt = 0.f;
 
@@ -264,7 +265,7 @@ WeatherOutput WeatherSystem::Update(const GameState& gs, float dt, float opennes
     float boltRate = ZoneLook(lookZone, shownKind_).lightning;
     if (boltRate > 0.01f) nextFlash_ = fminf(nextFlash_, 180.f / boltRate);   // longest interval the roll below can give
     if (!std::isfinite(nextFlash_)) nextFlash_ = 10.f;
-    if (!paused && ((boltRate > 0.01f && zoneLook.lightning > 0.01f && level > 0.3f) || forced)) {
+    if (!paused && !suppressed && ((boltRate > 0.01f && zoneLook.lightning > 0.01f && level > 0.3f) || forced)) {
         nextFlash_ -= dt;
         if (nextFlash_ <= 0.f || forced) {
             if (boltRate > 0.01f) nextFlash_ = 60.f / (boltRate * fmaxf(swell_, 0.5f)) * (0.5f + Rand01());   // busier at the peaks
@@ -307,15 +308,17 @@ WeatherOutput WeatherSystem::Update(const GameState& gs, float dt, float opennes
         strike = expf(-t * 14.f) + (t > 0.08f ? 0.7f * expf(-(t - 0.08f) * 16.f) : 0.f) +
                  (t > 0.19f ? 0.45f * expf(-(t - 0.19f) * 18.f) : 0.f);
         strike *= strikePeak_;
-        if (strikeHold_ > 0.f) { strike = 1.f; strikeHold_ -= dt; }
+        if (strikeHold_ > 0.f) { strike = 1.f; if (!paused) strikeHold_ -= dt; }
         else if (!paused) strikeT_ += dt;
         if (strikeT_ > 1.5f) strikeT_ = -1.f;
     }
     flash_ = strike;
     float strikeVis = fmaxf(level, 0.6f * (strikeT_ >= 0.f ? 1.f : 0.f));
-    out.flash = flash_ * strikeVis * pauseVis_;
-    out.boltIntensity = boltVisible_ ? strike * strikeVis * pauseVis_ : 0.f;
-    if (out.boltIntensity > 0.001f) out.active = true;
+    // Never carry the flash floor into a cutscene/loading screen or disabled zone.
+    const float lightningVis = suppressed ? 0.f : strikeVis * pauseVis_;
+    out.flash = g_cfg.lightningFlashes ? flash_ * lightningVis : 0.f;
+    out.boltIntensity = (boltVisible_ && g_cfg.lightningBolts) ? strike * lightningVis : 0.f;
+    if (out.boltIntensity > 0.001f || out.flash > 0.001f) out.active = true;
     out.boltX = boltX_; out.boltY = boltY_; out.boltZ = boltZ_; out.boltSeed = boltSeed_; out.boltDist = boltDist_; out.boltDebug = lastStrikeForced_;
 
     // snow cover: builds up slowly while it snows, melts afterwards (leaving the ground wet)

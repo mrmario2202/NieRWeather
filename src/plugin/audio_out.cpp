@@ -107,6 +107,7 @@ static void AudioThread() {
     constexpr DWORD delays[] = {250, 500, 1000, 2000, 2000};
     unsigned attempts = 0;
     bool prime = true;
+    bool recovering = FAILED(g_error.load());
     int next = 0;
     ULONGLONG healthySince = GetTickCount64();
     while (g_run.load()) {
@@ -115,12 +116,17 @@ static void AudioThread() {
             // Destroy voices before reusing their backing buffers. Unregister
             // callbacks before clearing the old engine's error notification.
             ReleaseEngine();
-            if (attempts == sizeof(delays) / sizeof(delays[0])) {
-                Log("audio: recovery exhausted; output disabled (0x%08lx)", hr);
-                break;
+            constexpr unsigned fastAttempts = sizeof(delays) / sizeof(delays[0]);
+            DWORD delay = 30000;
+            if (attempts < fastAttempts) {
+                delay = delays[attempts++];
+                Log("audio: recovery attempt %u (0x%08lx)", attempts, hr);
+            } else if (attempts == fastAttempts) {
+                ++attempts;
+                Log("audio: output unavailable; continuing recovery every 30 seconds (0x%08lx)", hr);
             }
-            Log("audio: recovery attempt %u (0x%08lx)", attempts + 1, hr);
-            if (!RecoveryWait(delays[attempts++])) break;
+            recovering = true;
+            if (!RecoveryWait(delay)) break;
             g_error.store(S_OK);
             hr = CreateEngine();
             if (FAILED(hr)) { SignalError(hr); continue; }
@@ -135,6 +141,10 @@ static void AudioThread() {
                 next = (next + 1) % kBuffers;
             }
             if (SUCCEEDED(hr) && g_run.load()) hr = g_src->Start(0);
+            if (SUCCEEDED(hr) && SUCCEEDED(g_error.load()) && g_run.load() && recovering) {
+                Log("audio: output recovered (48 kHz stereo; buffers queued)");
+                recovering = false;
+            }
             prime = false;
         } else {
             WaitForSingleObject(g_bufferEvent, 100);
@@ -149,7 +159,7 @@ static void AudioThread() {
             }
         }
         if (FAILED(hr)) SignalError(hr);
-        // Repeated immediate failures consume one bounded budget, even when
+        // Repeated immediate failures consume the fast retry budget, even when
         // engine creation succeeds. Rearm only after sustained healthy output.
         if (attempts && SUCCEEDED(hr) && SUCCEEDED(g_error.load()) &&
             GetTickCount64() - healthySince >= 5000) {
@@ -159,28 +169,32 @@ static void AudioThread() {
     }
     ReleaseEngine();
     g_run.store(false);
+    Log("audio: worker stopped");
 }
 
-bool AudioInit() {
+// Private factory override also lets the standalone check exercise startup failure.
+static bool InitAudio(CreateFn create) {
     HMODULE xa = LoadLibraryExW(L"xaudio2_9.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (!xa) { Log("audio: xaudio2_9.dll not available"); return false; }
-    g_create = (CreateFn)GetProcAddress(xa, "XAudio2Create");
+    g_create = create ? create : (CreateFn)GetProcAddress(xa, "XAudio2Create");
     if (!g_create) { Log("audio: XAudio2Create missing"); return false; }
     g_bufferEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     if (!g_bufferEvent) { Log("audio: event creation failed"); return false; }
     HRESULT hr = CreateEngine();
     if (FAILED(hr)) {
-        Log("audio: engine setup failed 0x%08lx", hr);
+        Log("audio: output unavailable at startup; recovery active (0x%08lx)", hr);
         ReleaseEngine();
-        return false;
     }
     g_synth = new wxa::WeatherSynth((float)kRate);
     FootstepsInit((float)kRate);
+    if (FAILED(hr)) SignalError(hr);
     g_run = true;
     std::thread(AudioThread).detach(); // process-lifetime worker, never joined under loader lock
-    Log("audio: XAudio2 started (48 kHz stereo)");
+    if (SUCCEEDED(hr)) Log("audio: XAudio2 started (48 kHz stereo)");
     return true;
 }
+
+bool AudioInit() { return InitAudio(nullptr); }
 
 void AudioShutdown() {
     g_run.store(false);

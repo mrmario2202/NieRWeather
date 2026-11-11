@@ -3,6 +3,8 @@
 #include <cstring>
 #include <cstdlib>
 #include <string>
+#include <sstream>
+#include <locale>
 
 namespace nw {
 
@@ -14,6 +16,7 @@ static const char* kDefaultIni =
     "; NieRWeather - occasional, zone-specific weather for NieR:Automata\n"
     "; Most changes apply while the game runs (a few seconds after saving this file).\n"
     "; Enabled and DrawMode need a game restart.\n"
+    "; Numbers use a decimal point (0.25); inline ; and # comments are allowed.\n"
     "\n"
     "[General]\n"
     "Enabled=1\n"
@@ -33,6 +36,8 @@ static const char* kDefaultIni =
     "[Schedule]\n"
     "; Minutes of outdoor play between weather rolls\n"
     "CheckIntervalMinutes=20\n"
+    "; Make the first weather roll after about one third of the interval\n"
+    "FirstCheckSooner=1\n"
     "; Chance (0-1) that a roll starts weather\n"
     "Chance=0.25\n"
     "MinDurationMinutes=5\n"
@@ -59,6 +64,9 @@ static const char* kDefaultIni =
     "ParticleDensity=1.0\n"
     "; Multiplies fog / colour changes (0.0 - 2.0)\n"
     "AtmosphereStrength=1.0\n"
+    "; Storm sky flashes and visible lightning bolts can be disabled independently\n"
+    "LightningFlashes=1\n"
+    "LightningBolts=1\n"
     "; 2B (and a partner) get soaked in the rain using the game's own wetness effect, and dry off afterwards\n"
     "CharacterWetness=1\n"
     "\n"
@@ -94,11 +102,16 @@ static std::string GetStr(const char* sec, const char* key, const char* def) {
     return s.empty() ? std::string(def) : s;
 }
 static float GetF(const char* sec, const char* key, float def, float lo, float hi) {
+    // Fallbacks obey the same bounds, including a raised minimum duration.
+    def = std::isfinite(def) ? (def < lo ? lo : (def > hi ? hi : def)) : lo;
     std::string s = GetStr(sec, key, "");
-    if (s.empty()) return def < lo ? lo : (def > hi ? hi : def);   // e.g. MaxDurationMinutes below a raised minimum
-    char* end = nullptr;
-    float v = strtof(s.c_str(), &end);
-    if (end == s.c_str() || !std::isfinite(v)) {
+    if (s.empty()) return def;
+    // INI decimals always use '.', regardless of the process/user locale.
+    std::istringstream input(s);
+    input.imbue(std::locale::classic());
+    float v = 0.f;
+    const bool parsed = bool(input >> v);
+    if (!parsed || !std::isfinite(v) || (input >> std::ws, !input.eof())) {
         Log("config: [%s] %s=%s is not a number - using %g", sec, key, s.c_str(), def);
         return def;
     }
@@ -128,6 +141,7 @@ void LoadConfig() {
     c.logFrameStructure = GetB("General", "LogFrameStructure", true);
 
     c.checkIntervalMin = GetF("Schedule", "CheckIntervalMinutes", 20.f, 0.5f, 600.f);
+    c.firstCheckSooner = GetB("Schedule", "FirstCheckSooner", true);
     c.chance = GetF("Schedule", "Chance", 0.25f, 0.f, 1.f);
     c.minDurationMin = GetF("Schedule", "MinDurationMinutes", 5.f, 0.25f, 600.f);
     c.maxDurationMin = GetF("Schedule", "MaxDurationMinutes", 15.f, c.minDurationMin, 600.f);
@@ -139,6 +153,8 @@ void LoadConfig() {
 
     c.particleDensity = GetF("Visual", "ParticleDensity", 1.f, 0.f, 2.f);
     c.atmosphereStrength = GetF("Visual", "AtmosphereStrength", 1.f, 0.f, 2.f);
+    c.lightningFlashes = GetB("Visual", "LightningFlashes", true);
+    c.lightningBolts = GetB("Visual", "LightningBolts", true);
     c.characterWetness = GetB("Visual", "CharacterWetness", true);
 
     std::string fw = GetStr("Debug", "ForceWeather", "");
