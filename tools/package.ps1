@@ -26,5 +26,7 @@ $dist = Join-Path $root 'dist'
 New-Item -ItemType Directory -Force $dist | Out-Null
 $zip = Join-Path $dist "NieRWeather-$version.zip"
 Compress-Archive -LiteralPath (Join-Path $stage 'NieRWeather'),(Join-Path $stage 'README.md'),(Join-Path $stage 'MinHook-LICENSE.txt'),(Join-Path $stage 'manifest.json') -DestinationPath $zip -Force
+& python (Join-Path $PSScriptRoot 'verify_package.py') $zip --dll $dll
+if ($LASTEXITCODE) { throw 'Release archive verification failed.' }
 Get-Item -LiteralPath $zip | Select-Object FullName,Length
 Get-FileHash -LiteralPath $zip | Select-Object Hash

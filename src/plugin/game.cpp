@@ -56,7 +56,7 @@ static std::vector<uint8_t*> FindAll(const char* pattern) {
 }
 
 // Resolve rip-relative target: disp32 at match+dispOff, next instruction at disp address + toNext.
-static const uint8_t* Resolve(const char* name, const char* pattern, int dispOff, int toNext) {
+static const uint8_t* Resolve(const char* name, const char* pattern, int dispOff, int toNext, size_t bytes = 1) {
     auto hits = FindAll(pattern);
     if (hits.size() != 1) {
         Log("signature %s: %zu matches (need exactly 1)", name, hits.size());
@@ -64,7 +64,13 @@ static const uint8_t* Resolve(const char* name, const char* pattern, int dispOff
     }
     int32_t disp;
     memcpy(&disp, hits[0] + dispOff, 4);
-    const uint8_t* tgt = hits[0] + dispOff + toNext + disp;
+    uintptr_t address = (uintptr_t)hits[0] + dispOff + toNext + (intptr_t)disp;
+    uintptr_t base = (uintptr_t)g_base;
+    if (address < base || bytes > g_size || address - base > g_size - bytes) {
+        Log("signature %s: resolved target outside game module - ignored", name);
+        return nullptr;
+    }
+    const uint8_t* tgt = (const uint8_t*)address;
     Log("signature %s -> RVA 0x%llx", name, (unsigned long long)(tgt - g_base));
     return tgt;
 }
@@ -75,13 +81,13 @@ bool GameInit() {
     g_size = nt->OptionalHeader.SizeOfImage;
     Log("game module base %p size 0x%zx timestamp 0x%08lx", g_base, g_size, nt->FileHeader.TimeDateStamp);
 
-    g_sta = (const uint32_t*)Resolve("StatusFlags", "48 83 EC 18 F7 05 ? ? ? ? 00 00 10 00 48 8D 04 24", 6, 8);
-    g_roomSlots = Resolve("RoomSlots", "45 33 F6 48 89 74 24 78 41 8B EE 48 89 7C 24 30 48 8D 1D ? ? ? ?", 19, 4);
-    g_cameraGame = Resolve("CameraGame", "81 25 ? ? ? ? ? ? ? ? 48 8D 0D ? ? ? ? E8 ? ? ? ? 48 8B 03", 13, 4);
+    g_sta = (const uint32_t*)Resolve("StatusFlags", "48 83 EC 18 F7 05 ? ? ? ? 00 00 10 00 48 8D 04 24", 6, 8, 8);
+    g_roomSlots = Resolve("RoomSlots", "45 33 F6 48 89 74 24 78 41 8B EE 48 89 7C 24 30 48 8D 1D ? ? ? ?", 19, 4, kRoomSlotStride * kRoomSlotCount);
+    g_cameraGame = Resolve("CameraGame", "81 25 ? ? ? ? ? ? ? ? 48 8D 0D ? ? ? ? E8 ? ? ? ? 48 8B 03", 13, 4, kCamFollowEntityOff + sizeof(void*));
     g_worldLoaded = Resolve("WorldLoaded", "48 83 EC 28 E8 ? ? ? ? C7 05 ? ? ? ? 01 00 00 00", 11, 8);
 
     // optional: character wetness (2B Hook patterns, verified unique in build 25901062)
-    g_wetMgr = (uint8_t*)Resolve("WetObjectManager", "48 8B D9 48 8D 0D ? ? ? ? E8 ? ? ? ? 48 8D 8B", 6, 4);
+    g_wetMgr = (uint8_t*)Resolve("WetObjectManager", "48 8B D9 48 8D 0D ? ? ? ? E8 ? ? ? ? 48 8D 8B", 6, 4, 0x38);
     g_setWet = (SetWetFn)Resolve("WetObjectManager::SetWet", "E8 ? ? ? ? 41 BE ? ? ? ? FF C7", 1, 4);
 
     bool ok = g_sta && g_roomSlots && g_cameraGame && g_worldLoaded;

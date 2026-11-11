@@ -3,6 +3,7 @@
 #include <xaudio2.h>
 #include <atomic>
 #include <thread>
+#include <cstring>
 
 namespace nw {
 

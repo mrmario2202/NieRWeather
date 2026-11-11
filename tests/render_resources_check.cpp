@@ -54,6 +54,44 @@ int main() {
     check(refs(shortLived) == base + 1, "resize fixture is retained");
     ReleaseSizeDependent();
     check(!R.dsvCountN && !R.linCand && refs(shortLived) == base, "resize drains all tracked references");
-    shortLived->Release(); dsv->Release(); SafeRelease(R.ctx); SafeRelease(R.dev);
-    puts("PASS: WARP depth/linear lifetime, replacement invalidation, rejection and resize cleanup");
+    shortLived->Release(); dsv->Release();
+    // A graphics mod/game can leave an append UAV beside its colour target.
+    // Restoring eight RTV slots must not silently unbind that UAV or reset its counter.
+    auto* colour = texture(DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_RENDER_TARGET);
+    ID3D11RenderTargetView* colourView = nullptr;
+    check(SUCCEEDED(R.dev->CreateRenderTargetView(colour, nullptr, &colourView)), "create state fixture RTV");
+    D3D11_BUFFER_DESC bd = {}; bd.ByteWidth = 64; bd.Usage = D3D11_USAGE_DEFAULT;
+    bd.BindFlags = D3D11_BIND_UNORDERED_ACCESS; bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED; bd.StructureByteStride = 4;
+    ID3D11Buffer* append = nullptr; check(SUCCEEDED(R.dev->CreateBuffer(&bd, nullptr, &append)), "create append buffer");
+    D3D11_UNORDERED_ACCESS_VIEW_DESC ud = {}; ud.Format = DXGI_FORMAT_UNKNOWN; ud.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+    ud.Buffer.NumElements = 16; ud.Buffer.Flags = D3D11_BUFFER_UAV_FLAG_APPEND;
+    ID3D11UnorderedAccessView* uav = nullptr;
+    check(SUCCEEDED(R.dev->CreateUnorderedAccessView(append, &ud, &uav)), "create append UAV");
+    UINT initial = 7;
+    R.ctx->OMSetRenderTargetsAndUnorderedAccessViews(1, &colourView, nullptr, 1, 1, &uav, &initial);
+    oOMSetRT = [](ID3D11DeviceContext* c, UINT n, ID3D11RenderTargetView* const* views, ID3D11DepthStencilView* depth) -> void {
+        c->OMSetRenderTargets(n, views, depth);
+    };
+    StateBackup backup; backup.Save(R.ctx);
+    R.ctx->OMSetRenderTargets(0, nullptr, nullptr);
+    backup.Restore(R.ctx);
+    ID3D11UnorderedAccessView* restored = nullptr;
+    R.ctx->OMGetRenderTargetsAndUnorderedAccessViews(0, nullptr, nullptr, 1, 1, &restored);
+    check(restored == uav, "state restore retains output-merger UAV binding");
+    SafeRelease(restored);
+    bd.ByteWidth = 16; bd.BindFlags = bd.MiscFlags = bd.StructureByteStride = 0;
+    ID3D11Buffer* counter = nullptr;
+    check(SUCCEEDED(R.dev->CreateBuffer(&bd, nullptr, &counter)), "create counter copy");
+    R.ctx->CopyStructureCount(counter, 0, uav);
+    bd.Usage = D3D11_USAGE_STAGING; bd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    ID3D11Buffer* readback = nullptr;
+    check(SUCCEEDED(R.dev->CreateBuffer(&bd, nullptr, &readback)), "create counter readback");
+    R.ctx->CopyResource(readback, counter);
+    D3D11_MAPPED_SUBRESOURCE mapped;
+    check(SUCCEEDED(R.ctx->Map(readback, 0, D3D11_MAP_READ, 0, &mapped)), "map counter");
+    check(*(const UINT*)mapped.pData == 7, "state restore preserves append counter");
+    R.ctx->Unmap(readback, 0); R.ctx->ClearState();
+    readback->Release(); counter->Release(); uav->Release(); append->Release(); colourView->Release(); colour->Release();
+    SafeRelease(R.ctx); SafeRelease(R.dev);
+    puts("PASS: WARP resource lifetime, resize/replacement cleanup, OM UAV binding and append counter");
 }

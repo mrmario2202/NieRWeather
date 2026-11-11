@@ -489,6 +489,7 @@ static void ChooseDepth(ID3D11Resource* res) {
 // ================================================================== state backup
 struct StateBackup {
     ID3D11RenderTargetView* rtv[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT] = {};
+    ID3D11UnorderedAccessView* uav[D3D11_PS_CS_UAV_REGISTER_COUNT] = {};
     ID3D11DepthStencilView* dsv = nullptr;
     ID3D11BlendState* blend = nullptr; float blendFactor[4]; UINT sampleMask = 0;
     ID3D11DepthStencilState* ds = nullptr; UINT stencilRef = 0;
@@ -504,7 +505,8 @@ struct StateBackup {
     ID3D11SamplerState* psSamp = nullptr;
 
     void Save(ID3D11DeviceContext* c) {
-        c->OMGetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, rtv, &dsv);
+        c->OMGetRenderTargetsAndUnorderedAccessViews(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, rtv, &dsv,
+            0, D3D11_PS_CS_UAV_REGISTER_COUNT, uav);
         c->OMGetBlendState(&blend, blendFactor, &sampleMask);
         c->OMGetDepthStencilState(&ds, &stencilRef);
         c->RSGetState(&rs);
@@ -528,7 +530,18 @@ struct StateBackup {
         ID3D11ShaderResourceView* nullSRV[3] = {};
         c->PSSetShaderResources(0, 3, nullSRV);
         c->VSSetShaderResources(0, 3, nullSRV);
-        oOMSetRT(c, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, rtv, dsv);
+        UINT rtCount = 0;
+        for (UINT i = 0; i < D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT; ++i) if (rtv[i]) rtCount = i + 1;
+        if (rtCount == D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT) {
+            oOMSetRT(c, rtCount, rtv, dsv);
+        } else {
+            // RTV/UAV slots overlap. Restoring eight RTV slots used to erase
+            // valid pixel UAVs, including those supplied by another graphics mod.
+            UINT keepCounts[D3D11_PS_CS_UAV_REGISTER_COUNT];
+            for (auto& count : keepCounts) count = UINT(-1); // never reset append/consume counters
+            c->OMSetRenderTargetsAndUnorderedAccessViews(rtCount, rtv, dsv, rtCount,
+                D3D11_PS_CS_UAV_REGISTER_COUNT - rtCount, uav + rtCount, keepCounts + rtCount);
+        }
         c->OMSetBlendState(blend, blendFactor, sampleMask);
         c->OMSetDepthStencilState(ds, stencilRef);
         c->RSSetState(rs);
@@ -548,6 +561,7 @@ struct StateBackup {
         c->VSSetShaderResources(0, 3, vsSRV);
         c->PSSetSamplers(0, 1, &psSamp);
         for (auto& r : rtv) SafeRelease(r);
+        for (auto& view : uav) SafeRelease(view);
         SafeRelease(dsv); SafeRelease(blend); SafeRelease(ds); SafeRelease(rs); SafeRelease(layout);
         SafeRelease(vb); SafeRelease(ib); SafeRelease(vs); SafeRelease(ps); SafeRelease(gs); SafeRelease(hs); SafeRelease(dsh);
         SafeRelease(vsCB); SafeRelease(psCB); SafeRelease(psSRV[0]); SafeRelease(psSRV[1]); SafeRelease(psSRV[2]);
