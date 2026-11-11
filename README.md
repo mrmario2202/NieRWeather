@@ -3,6 +3,11 @@
 Occasional, zone-specific weather for NieR:Automata (Steam, 2026 build 25901062), with procedural ambient sound.
 Purely visual: no gameplay changes.
 
+Development branch note: `feature/regional-weather-alerts` contains unbuilt `0.5.0-dev` source for regional
+scheduling, unusual weather palettes (including Desert snow) and optional lifecycle alerts. It is not installed
+or runtime-validated. See [the draft settings and validation plan](docs/REGIONAL-WEATHER-DRAFT.md) and
+[example INI](examples/RegionalWeather.ini). The released/installed version described below remains 0.4.1.
+
 Version 0.4 adds live graphics quality presets. Weather persistence and customizable announcements are retained.
 
 | Zone | Weather | Sound |

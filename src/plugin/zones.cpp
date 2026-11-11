@@ -1,5 +1,6 @@
 ﻿#include "zones.h"
 #include <cstring>
+#include "config.h"
 #include <vector>
 
 namespace nw {
@@ -162,11 +163,24 @@ static Look FloodedCityStorm() {
     return l;
 }
 
-void AlertText(int zone, EventKind kind, const wchar_t** place, const wchar_t** body) {
+void AlertText(int zone, EventKind kind, const wchar_t** place, const wchar_t** body, AlertPhase phase) {
     static const wchar_t* kPlace[Zone_Count] = {L"UNKNOWN AREA", L"CITY RUINS", L"RESISTANCE CAMP", L"FACTORY",
                                                 L"AMUSEMENT PARK", L"PASCAL'S VILLAGE", L"DESERT ZONE", L"FOREST ZONE",
                                                 L"FLOODED CITY"};
     *place = (zone >= 0 && zone < Zone_Count) ? kPlace[zone] : kPlace[0];
+    const bool overridden = zone > 0 && zone < Zone_Count && g_cfg.regional[zone].look != RegionalLook::Auto;
+    if (phase != AlertPhase::Approaching || overridden) {
+        Look look = ZoneLook(zone, kind);
+        const bool easing = phase == AlertPhase::Easing, cleared = phase == AlertPhase::Cleared;
+        if (look.snow > 0) *body = cleared ? L"Snowfall has ended. Snow cover may remain." : easing ? L"Snowfall easing." : L"Snowfall approaching.";
+        else if (look.lightning > 0) *body = cleared ? L"Storm has cleared. Wet ground may remain." : easing ? L"Storm easing. Lightning may continue." : L"Thunderstorm approaching. Lightning activity confirmed.";
+        else if (zone == Zone_Factory && !overridden) *body = cleared ? L"Dust levels returning to normal." : L"Airborne dust levels falling.";
+        else if (look.sand > 0) *body = cleared ? L"Sandstorm has cleared." : easing ? L"Sandstorm easing." : L"Sandstorm approaching. Visibility will drop.";
+        else if ((zone == Zone_Forest && !overridden) || (overridden && g_cfg.regional[zone].look == RegionalLook::Mist))
+            *body = cleared ? L"Mist and drizzle have cleared." : easing ? L"Mist and drizzle easing." : L"Mist and drizzle approaching.";
+        else *body = cleared ? L"Rain has ended. Wet ground may remain." : easing ? L"Rain easing." : L"Rain approaching.";
+        return;
+    }
     bool city = zone == Zone_CityRuins || zone == Zone_ResistanceCamp;
     if (city && kind == EventKind::Snow) *body = L"Snowfall detected. Origin unknown.";
     else if (city && kind == EventKind::Storm) *body = L"Thunderstorm approaching. Lightning activity confirmed.";
@@ -192,6 +206,15 @@ static Look CityRuinsLook(EventKind kind) {
 
 Look ZoneLook(int zone, EventKind kind) {
     if (kind == EventKind::None) return Clear();
+    if (zone > 0 && zone < Zone_Count) switch (g_cfg.regional[zone].look) {
+        case RegionalLook::Rain: return CityRuinsRain();
+        case RegionalLook::Snow: return CityRuinsSnow();
+        case RegionalLook::Storm: return CityRuinsStorm();
+        case RegionalLook::Sandstorm: return DesertSandstorm();
+        case RegionalLook::Drizzle: return AmusementParkDrizzle();
+        case RegionalLook::Mist: return ForestMist();
+        default: break;
+    }
     switch (zone) {
         case Zone_CityRuins: return CityRuinsLook(kind);
         case Zone_ResistanceCamp: return ResistanceCampLook(kind);

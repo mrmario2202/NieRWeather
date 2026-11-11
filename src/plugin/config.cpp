@@ -41,6 +41,10 @@ static const char* kDefaultIni =
     "FootstepVolume=1.0\n"
     "; Announce new weather with an incoming-call ring and a HUD message (volume relative to Volume)\n"
     "Announcements=1\n"
+    "; Optional easing/cleared panels for natural events; follow-up rings are separately opt-in.\n"
+    "LifecycleAnnouncements=0\n"
+    "LifecycleAnnouncementSound=0\n"
+    "AnnouncementCooldownSeconds=60\n"
     "; Ring volume only (0 mutes the ring; 0.0 - 2.0).\n"
     "AnnouncementVolume=1.0\n"
     "; Card and font scale (0.65 - 1.5); position as screen fractions (0 - 1), clamped to fit.\n"
@@ -104,6 +108,9 @@ static const char* kDefaultIni =
     "CharacterWetness=1\n"
     "\n"
     "[Debug]\n"
+    "; Per-region overrides use sections such as [Weather.Desert] (see README).\n"
+    "; Chance and Min/MaxDurationMinutes inherit Schedule values when absent.\n"
+    "; Weather=Auto/Rain/Snow/Storm/Sandstorm/Drizzle/Mist; Snow allows desert snow.\n"
     "; Force an event at startup for testing: rain, storm or snow (storm / snow are City Ruins looks), or leave empty\n"
     "ForceWeather=\n"
     "; 0 = off, 1 = show depth, 2 = show sky-openness / zone colour\n"
@@ -169,6 +176,9 @@ void LoadConfig() {
     c.wetFootsteps = GetB("General", "WetFootsteps", false);
     c.footstepVolume = GetF("General", "FootstepVolume", 1.0f, 0.f, 2.f);
     c.announcements = GetB("General", "Announcements", true);
+    c.lifecycleAnnouncements = GetB("General", "LifecycleAnnouncements", false);
+    c.lifecycleAnnouncementSound = GetB("General", "LifecycleAnnouncementSound", false);
+    c.announcementCooldownSeconds = GetF("General", "AnnouncementCooldownSeconds", 60.f, 10.f, 3600.f);
     c.followGameVolume = GetB("General", "FollowGameVolume", true);
     c.reflectionMemory = GetB("Visual", "ReflectionMemory", true);
     c.announcementVolume = GetF("General", "AnnouncementVolume", 1.0f, 0.f, 2.f);
@@ -192,6 +202,19 @@ void LoadConfig() {
     c.stormChance = GetF("Schedule", "StormChance", 0.30f, 0.f, 1.f);
 
     for (int z = 1; z < Zone_Count; ++z) c.zoneEnabled[z] = GetB("Zones", ZoneName(z), z != Zone_Factory);
+    static_assert(Zone_Count <= 16, "Increase regional configuration capacity for new zones");
+    for (int z = 1; z < Zone_Count; ++z) {
+        const std::string section = std::string("Weather.") + ZoneName(z);
+        auto& region = c.regional[z];
+        region.chance = GetF(section.c_str(), "Chance", c.chance, 0.f, 1.f);
+        region.minDurationMin = GetF(section.c_str(), "MinDurationMinutes", c.minDurationMin, .25f, 600.f);
+        region.maxDurationMin = GetF(section.c_str(), "MaxDurationMinutes", c.maxDurationMin, region.minDurationMin, 600.f);
+        const std::string weather = GetStr(section.c_str(), "Weather", "Auto");
+        const char* names[] = {"Auto","Rain","Snow","Storm","Sandstorm","Drizzle","Mist"};
+        bool found = false;
+        for (int i = 0; i < 7; ++i) if (!_stricmp(weather.c_str(), names[i])) { region.look = (RegionalLook)i; found = true; break; }
+        if (!found) Log("config: [%s] Weather=%s unknown - using Auto", section.c_str(), weather.c_str());
+    }
 
     c.particleDensity = GetF("Visual", "ParticleDensity", 1.f, 0.f, 2.f);
     c.atmosphereStrength = GetF("Visual", "AtmosphereStrength", 1.f, 0.f, 2.f);

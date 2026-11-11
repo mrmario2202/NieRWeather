@@ -48,10 +48,11 @@ struct Look {
     float audioIntensity = 0;
 };
 
-enum class EventKind : int { None = 0, Normal = 1, Snow = 2, Storm = 3 };  // Snow/Storm: City Ruins only
+enum class EventKind : int { None = 0, Normal = 1, Snow = 2, Storm = 3 }; // Auto snow/storm rolls are City-only; presets can override
+enum class AlertPhase { Approaching = 0, Easing, Cleared };
 const char* EventKindName(EventKind k);
 // Weather alert wording: header like "WEATHER ALERT  /  CITY RUINS", body like "Thunderstorm approaching."
-void AlertText(int zone, EventKind kind, const wchar_t** place, const wchar_t** body);
+void AlertText(int zone, EventKind kind, const wchar_t** place, const wchar_t** body, AlertPhase phase = AlertPhase::Approaching);
 
 // The look a zone gets for a given event kind (EventKind::None -> clear look).
 Look ZoneLook(int zone, EventKind kind);

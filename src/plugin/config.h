@@ -7,6 +7,11 @@ namespace nw {
 enum class DrawMode { Auto = 0, BeforeUI = 1, Present = 2 };
 enum class QualityPreset { Custom = 0, Low, Medium, High };
 const char* QualityPresetName(QualityPreset preset);
+enum class RegionalLook { Auto = 0, Rain, Snow, Storm, Sandstorm, Drizzle, Mist };
+struct RegionalWeather {
+    float chance = -1, minDurationMin = -1, maxDurationMin = -1; // inherit global values
+    RegionalLook look = RegionalLook::Auto;
+};
 
 struct Config {
     // [General]
@@ -31,6 +36,7 @@ struct Config {
 
     // [Zones] per-zone enable (index = ZoneId)
     bool zoneEnabled[16] = {true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true};
+    RegionalWeather regional[16] = {}; // [Weather.<zone name>], independent from zone enable flags
 
     // [Visual]
     QualityPreset qualityPreset = QualityPreset::Custom; // presets override the four quality controls below
@@ -44,6 +50,9 @@ struct Config {
     bool wetFootsteps = false;     // splashy/crunchy footstep sounds on wet ground or snow
     float footstepVolume = 1.0f;
     bool announcements = true;     // ring + HUD message when weather starts
+    bool lifecycleAnnouncements = false; // opt-in easing and cleared panels, natural events only
+    bool lifecycleAnnouncementSound = false; // follow-up rings are separately opt-in
+    float announcementCooldownSeconds = 60.f; // lifecycle panels; new-event alerts have priority
     bool followGameVolume = true;  // scale by the game's Master x Environment (weather) / Sound Effects (steps, ring)
     float announcementVolume = 1.0f; // independent ring volume; 0 mutes only the ring
     float announcementScale = 1.0f; // 0.65..1.5, relative to resolution scaling

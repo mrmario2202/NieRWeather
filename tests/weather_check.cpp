@@ -99,5 +99,40 @@ int main() {
     auto off = tick(disabled, gs, 200);
     check(off.look.rain == 0 && off.flash == 0 && off.boltIntensity == 0 && off.audioType == wxa::Weather::None,
           "disabled zone hides weather, including lightning");
-    std::puts("PASS: scheduling, pause, cutscenes, lightning controls, clearing and coordinate guards");
+    // Regional controls and unrestricted looks.
+    g_cfg=Config{}; g_cfg.chance=0; g_cfg.firstCheckSooner=false; g_cfg.checkIntervalMin=.5f;
+    g_cfg.regional[Zone_Desert].chance=1; g_cfg.regional[Zone_Desert].minDurationMin=.5f;
+    g_cfg.regional[Zone_Desert].maxDurationMin=.5f; g_cfg.regional[Zone_Desert].look=RegionalLook::Snow;
+    g_cfg.fadeSeconds=1;
+    WeatherSystem regional; regional.Init(); auto desertSnow=tick(regional,desert,330);
+    check(desertSnow.look.snow>0 && desertSnow.look.sand==0 && desertSnow.snowCover>0,
+          "regional chance overrides global zero and Desert snow develops real local cover");
+    auto endedRegional=tick(regional,desert,320);
+    check(endedRegional.look.snow==0,"regional short duration overrides global duration");
+    check(ZoneLook(Zone_Desert,EventKind::None).snow==0,"fixed regional look never creates clear-weather precipitation");
+    const wchar_t *place=nullptr,*body=nullptr;
+    AlertText(Zone_Desert,EventKind::Normal,&place,&body);
+    check(wcsstr(body,L"Snowfall")!=nullptr,"Desert snow announcement names actual configured look");
+    AlertText(Zone_Desert,EventKind::Normal,&place,&body,AlertPhase::Cleared);
+    check(wcsstr(body,L"Snow cover may remain")!=nullptr,"clearing does not claim ground snow disappeared");
+    g_cfg.zoneEnabled[Zone_Desert]=false;
+    WeatherSystem blocked; blocked.Init(); blocked.Force(EventKind::Snow);
+    auto blockedSnow=tick(blocked,desert,100);
+    check(blockedSnow.look.snow==0 && blockedSnow.snowCover==0,"region enable flag still wins over unusual preset");
+    g_cfg=Config{};
+    check(ZoneLook(Zone_Desert,EventKind::Snow).snow==0,"Auto preserves original desert climate");
+    // Natural lifecycle: one start, one easing and one clear, with no duplicate panels.
+    g_cfg.chance=1; g_cfg.snowChance=g_cfg.stormChance=0; g_cfg.firstCheckSooner=false;
+    g_cfg.checkIntervalMin=.5f; g_cfg.minDurationMin=g_cfg.maxDurationMin=1.5f; g_cfg.fadeSeconds=1;
+    g_cfg.lifecycleAnnouncements=true; g_cfg.announcementCooldownSeconds=10;
+    WeatherSystem lifecycle; lifecycle.Init(); int phases[3]={};
+    for(int i=0;i<1350;++i) {auto v=lifecycle.Update(gs,.1f,1); if(v.announce)++phases[(int)v.announcePhase];}
+    check(phases[0]==1 && phases[1]==1 && phases[2]==1,"natural lifecycle emits each phase once");
+    WeatherSystem hiddenEnd; hiddenEnd.Init(); tick(hiddenEnd,gs,350); tick(hiddenEnd,cutscene,4000);
+    for(int i=0;i<20;++i) check(!hiddenEnd.Update(gs,.1f,1).announce,"no stale all-clear after event ends hidden");
+    g_cfg.lifecycleAnnouncements=false;
+    WeatherSystem startOnly; startOnly.Init(); int follows=0;
+    for(int i=0;i<1350;++i) {auto v=startOnly.Update(gs,.1f,1); if(v.announce && v.announcePhase!=AlertPhase::Approaching)++follows;}
+    check(follows==0,"default/start-only mode never emits lifecycle panels");
+    std::puts("PASS: scheduling, regions, unusual weather looks, lifecycle, pause, cutscenes and clearing");
 }

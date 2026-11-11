@@ -1387,10 +1387,11 @@ static void FrameUpdate() {
     // so screenshot comparisons stay clean)
     if (R.wo.announce && g_cfg.announcements && !g_weather.Frozen()) {
         const wchar_t *place = nullptr, *body = nullptr;
-        AlertText(R.wo.announceZone, R.wo.announceKind, &place, &body);
+        AlertText(R.wo.announceZone, R.wo.announceKind, &place, &body, R.wo.announcePhase);
         HudShow(place, body);
-        AudioPlayAlert(g_cfg.volume * g_cfg.announcementVolume * R.gameSeGain);
-        Log("announce: %s in %s", EventKindName(R.wo.announceKind), ZoneName(R.wo.announceZone));
+        if (R.wo.announcePhase == AlertPhase::Approaching || g_cfg.lifecycleAnnouncementSound)
+            AudioPlayAlert(g_cfg.volume * g_cfg.announcementVolume * R.gameSeGain);
+        Log("announce: %s in %s phase=%d", EventKindName(R.wo.announceKind), ZoneName(R.wo.announceZone), (int)R.wo.announcePhase);
     }
     if (R.gs.cameraValid) {
         // mist floor: drops quickly to new low ground, rises only slowly (climbing a tower leaves the mist below)

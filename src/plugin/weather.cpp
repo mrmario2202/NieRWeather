@@ -243,6 +243,13 @@ float WeatherSystem::Rand01() {
 }
 
 EventKind WeatherSystem::RollKind(int zone) {
+    if (zone > 0 && zone < Zone_Count) switch (g_cfg.regional[zone].look) {
+        case RegionalLook::Snow: return EventKind::Snow;
+        case RegionalLook::Storm: return EventKind::Storm;
+        case RegionalLook::Rain: case RegionalLook::Sandstorm: case RegionalLook::Drizzle: case RegionalLook::Mist:
+            return EventKind::Normal;
+        default: break;
+    }
     bool cityRuins = zone == Zone_CityRuins || zone == Zone_ResistanceCamp;   // the camp shares the City Ruins sky
     if (cityRuins && Rand01() < g_cfg.snowChance) return EventKind::Snow;
     if (cityRuins && Rand01() < g_cfg.stormChance) return EventKind::Storm;
@@ -259,7 +266,9 @@ static void Spring(float& x, float& v, float target, float omega, float dt) {
 }
 
 void WeatherSystem::UpdateDynamics(float dt) {
-    bool storm = shownKind_ == EventKind::Storm || ZoneLook(zone_, shownKind_).sand > 0.f;
+    Look local = ZoneLook(zone_, shownKind_);
+    bool custom = zone_ > 0 && zone_ < Zone_Count && g_cfg.regional[zone_].look != RegionalLook::Auto;
+    bool storm = custom ? (local.lightning > .01f || local.sand > 0) : (shownKind_ == EventKind::Storm || local.sand > 0);
     // intensity swells: a new target every 30-90 s; showers come and go
     if ((swellTimer_ -= dt) <= 0.f) {
         swellTimer_ = 30.f + 60.f * Rand01();
@@ -270,7 +279,8 @@ void WeatherSystem::UpdateDynamics(float dt) {
     // gusts: every 2-7 s, quick
     if ((gustTimer_ -= dt) <= 0.f) {
         gustTimer_ = 2.f + 5.f * Rand01();
-        float amp = storm ? 0.55f : (shownKind_ == EventKind::Snow ? 0.3f : 0.4f);
+        bool snowy = custom ? local.snow > 0 : shownKind_ == EventKind::Snow;
+        float amp = storm ? 0.55f : (snowy ? 0.3f : 0.4f);
         gustTarget_ = 1.f + amp * (Rand01() * 2.f - 1.f) * (Rand01() < 0.2f ? 1.6f : 1.f);
     }
     Spring(gust_, gustV_, gustTarget_, 0.8f, dt);
@@ -285,6 +295,8 @@ void WeatherSystem::UpdateDynamics(float dt) {
 
 void WeatherSystem::StartEvent(EventKind kind, float durationSec) {
     pendingAnnounce_ = true;
+    seenEvent_ = easingAnnounced_ = false; seenZone_ = Zone_None;
+    clearedKind_ = EventKind::None; clearedWait_ = 0;
     kind_ = kind;
     shownKind_ = kind;
     eventLeft_ = durationSec;
@@ -320,6 +332,44 @@ void WeatherSystem::ForceClear() {
     fadeSec_ = 4.f;
     kind_ = EventKind::None;
     eventLeft_ = 0;
+    clearedKind_ = EventKind::None;
+}
+
+void WeatherSystem::UpdateAnnouncements(WeatherOutput& out, float dt, bool paused, bool suppressed) {
+    const bool eligible = !paused && !suppressed && out.zone > Zone_None && !frozen_;
+    if (eligible) alertCooldown_ = fmaxf(0.f, alertCooldown_ - dt);
+    if (kind_ == EventKind::None) pendingAnnounce_ = false;
+    else if (pendingAnnounce_ && !paused && !suppressed) {
+        pendingAnnounce_ = false;
+        out.announce = true; out.announceZone = out.zone; out.announceKind = kind_;
+        out.announcePhase = AlertPhase::Approaching;
+        alertCooldown_ = g_cfg.announcementCooldownSeconds;
+    }
+    if (eligible && shownKind_ != EventKind::None && eventLevel_ > .1f && suppress_ > .5f) {
+        seenEvent_ = true; seenZone_ = out.zone;
+    }
+    if (!g_cfg.announcements || !g_cfg.lifecycleAnnouncements || testEvent_ || frozen_) {
+        clearedKind_ = EventKind::None; clearedWait_ = 0; return;
+    }
+    if (eligible && seenEvent_ && seenZone_ == out.zone && !easingAnnounced_ && !out.announce &&
+        kind_ != EventKind::None && eventLeft_ > 0 && eventLeft_ <= fmaxf(30.f, fadeSec_) &&
+        eventLevel_ > .9f && alertCooldown_ <= 0) {
+        out.announce = true; out.announceZone = out.zone; out.announceKind = kind_;
+        out.announcePhase = AlertPhase::Easing;
+        easingAnnounced_ = true; alertCooldown_ = g_cfg.announcementCooldownSeconds;
+    }
+    if (clearedKind_ != EventKind::None && eventLevel_ <= .001f) {
+        // Don't replay an "all clear" for an event that ended unseen during loading/story scenes.
+        if (suppressed || !seenEvent_ || seenZone_ != out.zone || clearedWait_ > 30.f) {
+            clearedKind_ = EventKind::None; return;
+        }
+        if (!eligible) return;
+        if (!out.announce && alertCooldown_ <= 0) {
+            out.announce = true; out.announceZone = out.zone; out.announceKind = clearedKind_;
+            out.announcePhase = AlertPhase::Cleared;
+            clearedKind_ = EventKind::None; alertCooldown_ = g_cfg.announcementCooldownSeconds;
+        } else clearedWait_ += dt;
+    }
 }
 
 void WeatherSystem::CyclePreviewZone() {
@@ -394,6 +444,8 @@ WeatherOutput WeatherSystem::Update(const GameState& gs, float dt, float opennes
             eventAge_ += dt;
             if (eventLeft_ <= 0.f || eventAge_ > 3.f * eventDur_) {
                 Log("weather: event END (fading out over %.0f s)", fadeSec_);
+                clearedKind_ = seenEvent_ && !testEvent_ ? kind_ : EventKind::None;
+                clearedWait_ = 0;
                 kind_ = EventKind::None;
             }
         } else if (!suppressed && eventLevel_ < 0.01f) {
@@ -402,11 +454,14 @@ WeatherOutput WeatherSystem::Update(const GameState& gs, float dt, float opennes
                 float interval = g_cfg.checkIntervalMin * 60.f;
                 nextCheck_ = interval * (0.75f + 0.5f * Rand01());
                 float r = Rand01();
-                Log("weather: roll %.3f vs chance %.3f in %s", r, g_cfg.chance, ZoneName(zone));
-                if (r < g_cfg.chance) {
+                const auto& region = g_cfg.regional[zone];
+                float chance = region.chance >= 0 ? region.chance : g_cfg.chance;
+                Log("weather: roll %.3f vs chance %.3f in %s", r, chance, ZoneName(zone));
+                if (r < chance) {
                     testEvent_ = false;
                     fadeSec_ = g_cfg.fadeSeconds;
-                    float mn = g_cfg.minDurationMin * 60.f, mx = g_cfg.maxDurationMin * 60.f;
+                    float mn = (region.minDurationMin >= 0 ? region.minDurationMin : g_cfg.minDurationMin) * 60.f;
+                    float mx = fmaxf(mn, (region.maxDurationMin >= 0 ? region.maxDurationMin : g_cfg.maxDurationMin) * 60.f);
                     StartEvent(RollKind(zone), mn + (mx - mn) * Rand01());
                 }
             }
@@ -473,13 +528,7 @@ WeatherOutput WeatherSystem::Update(const GameState& gs, float dt, float opennes
     }
     out.particleVis = pauseVis_;
     out.zone = zone;
-    if (kind_ == EventKind::None) pendingAnnounce_ = false;
-    else if (pendingAnnounce_ && !paused && !suppressed && zoneOn) {
-        pendingAnnounce_ = false;
-        out.announce = true;
-        out.announceZone = zone;
-        out.announceKind = kind_;
-    }
+    UpdateAnnouncements(out, dt, paused, suppressed);
     out.active = level > 0.001f || out.groundWet > 0.01f;
     out.audioDuck = fmaxf(1.f - suppress_, paused ? 1.f : 0.f);
 

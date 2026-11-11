@@ -28,6 +28,7 @@ struct WeatherOutput {
     bool announce = false;
     int announceZone = 0;
     EventKind announceKind = EventKind::None;
+    AlertPhase announcePhase = AlertPhase::Approaching;
     float thunderDelay = -1;  // >= 0: trigger thunder after this many seconds
     float thunderDistance = 0.8f;
 };
@@ -65,6 +66,7 @@ private:
     float Rand01();
     void UpdateDynamics(float dt);   // swell / gust / veer random walks while an event is shown
     void StartEvent(EventKind kind, float durationSec);
+    void UpdateAnnouncements(WeatherOutput& out, float dt, bool paused, bool suppressed);
     EventKind RollKind(int zone);
 
     uint32_t rng_ = 0x12345678u;
@@ -83,7 +85,11 @@ private:
     bool pendingForce_ = false;
     bool testEvent_ = false;
     bool frozen_ = false;
-    bool pendingAnnounce_ = false;  // hotkey / ForceWeather event: wetness and snow build and clear quickly
+    bool pendingAnnounce_ = false; // approaching alert deferred until the event is eligible
+    bool seenEvent_ = false, easingAnnounced_ = false;
+    int seenZone_ = Zone_None;
+    EventKind clearedKind_ = EventKind::None;
+    float alertCooldown_ = 0, clearedWait_ = 0;
     float eventAge_ = 0, eventDur_ = 0;
     int stableZone_ = 0;      // zone with hysteresis (borders don't flicker as the camera swings)
     float zoneHold_ = 0;

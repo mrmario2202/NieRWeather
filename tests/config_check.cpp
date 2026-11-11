@@ -157,6 +157,24 @@ static void Run() {
     Check(std::string(nw::QualityPresetName(nw::QualityPreset::Low))=="Low" &&
           std::string(nw::QualityPresetName(nw::QualityPreset::Medium))=="Medium" &&
           std::string(nw::QualityPresetName(nw::QualityPreset::High))=="High", "status preset names");
+    Load("[Schedule]\nChance=0.4\nMinDurationMinutes=3\nMaxDurationMinutes=6\n");
+    Check(g_cfg.regional[6].chance==.4f && g_cfg.regional[6].minDurationMin==3 && g_cfg.regional[6].maxDurationMin==6 &&
+          g_cfg.regional[6].look==nw::RegionalLook::Auto && !g_cfg.lifecycleAnnouncements && !g_cfg.lifecycleAnnouncementSound,
+          "regional settings inherit global schedule; lifecycle is opt-in");
+    Load("[Schedule]\nChance=0.4\nMinDurationMinutes=3\nMaxDurationMinutes=6\n[Weather.Desert]\nWeather=sNoW ; unusual climate\nChance=1\nMinDurationMinutes=20\n");
+    Check(g_cfg.regional[6].look==nw::RegionalLook::Snow && g_cfg.regional[6].chance==1 &&
+          g_cfg.regional[6].minDurationMin==20 && g_cfg.regional[6].maxDurationMin==20,
+          "desert snow selection and raised regional duration default");
+    Check(g_cfg.regional[1].look==nw::RegionalLook::Auto && g_cfg.regional[1].chance==.4f,
+          "regional override does not change other regions");
+    Load("[Weather.Desert]\nWeather=unknown\nChance=nan\nMinDurationMinutes=inf\nMaxDurationMinutes=bad\n[General]\nLifecycleAnnouncements=yes\nLifecycleAnnouncementSound=yes\nAnnouncementCooldownSeconds=0\n");
+    Check(g_cfg.regional[6].look==nw::RegionalLook::Auto && g_cfg.regional[6].chance==.25f &&
+          g_cfg.regional[6].minDurationMin==5 && g_cfg.regional[6].maxDurationMin==15,
+          "invalid regional fields safely inherit bounded defaults");
+    Check(g_cfg.lifecycleAnnouncements && g_cfg.lifecycleAnnouncementSound && g_cfg.announcementCooldownSeconds==10,
+          "lifecycle switches and minimum cooldown");
+    Load("[General]\nAnnouncementCooldownSeconds=99999\n");
+    Check(g_cfg.announcementCooldownSeconds==3600,"maximum lifecycle cooldown bounded");
 }
 
 int main() {
