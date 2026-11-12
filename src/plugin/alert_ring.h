@@ -21,6 +21,7 @@ struct AlertRing {
 
     void Start(float g) { pos = 0; gain = g; }
     bool Active() const { return pos >= 0; }
+    void Discard() { pos = -1; gain = hp = hpX = lp = 0.f; }
 
     // adds the ring to interleaved stereo
     void Mix(float* out, uint32_t frames, float fs) {

@@ -3,9 +3,10 @@
 Occasional, zone-specific weather for NieR:Automata (Steam, 2026 build 25901062), with procedural ambient sound.
 Purely visual: no gameplay changes.
 
-Version 0.5.2 improves announcement readability on narrow screens and at larger text scales. F9 selection feedback, including Clear, is retained. Version 0.5 added regional weather settings and optional easing/cleared announcements. You can choose unusual
-climates, including snow in the Desert. Existing installations keep their original climates and start-only alerts
-until these options are enabled. Quality presets, weather persistence and customizable announcements are retained.
+Version 0.6 adds a silent **F6 current-weather card**, independently adjustable shelter-detail sound, and
+fixes for scaled-depth surfaces, shader-state compatibility, audio recovery and live INI editing.
+Regional climates, lifecycle alerts, F9 selection cards, adaptive HUD layout, quality presets and persistence
+remain available. Existing personal settings keep their previous defaults.
 
 | Zone | Weather | Sound |
 |---|---|---|
@@ -82,6 +83,17 @@ See [regional settings](docs/REGIONAL-WEATHER-DRAFT.md) and [a mergeable example
 `LifecycleAnnouncementSound=1` enables them. The cooldown defaults to 60 seconds (10-3600); short events may omit
 a follow-up. Hidden endings are discarded, and cleared cards mention lingering snow or wet ground. Defaults
 retain start-only alerts.
+
+`[General] ShelterDetailVolume=1.0` adjusts only nearby roof taps and eaves drips (0-2). Zero removes those
+local details while retaining distant muffled weather. Changes ramp smoothly; the default preserves the original
+sound. Weather/master volume and menu muting still apply. Active announcement rings now follow live volume
+and disabling controls, and old one-shot sounds are discarded during output-device recovery.
+
+F6 displays current local conditions and any remaining wet ground/snow cover without changing the weather or
+schedule. This card is always silent, even if lifecycle announcement sounds are enabled. Like other HUD cards,
+it respects `Announcements=0` and waits through protected menus/story scenes. Screenshot freeze hides active
+cards too. Live INI reload now waits for two stable observations and retains the last good settings while an editor
+holds a file open for writing; allow a few seconds after saving.
 
 Optional graphics controls apply live: `PuddleReflections=0` keeps inexpensive sky-colour reflections instead
 of tracing screen-space reflections; `SurfaceOcclusion=1` uses more precise visible-roof checks for wetness, puddles
@@ -160,6 +172,7 @@ Hotkeys (`Hotkeys=1`; ignored while Alt, Ctrl or Shift is held, so overlay short
 |---|---|
 | F9 | Start weather now (again: City Ruins thunderstorm, again: snow, again: clear) |
 | F10 | Clear weather |
+| F6 | Show current local weather and lingering wetness/snow without changing conditions |
 | F7 | Lightning strike straight ahead (held lit 1.5 s, for testing) |
 | F8 | Preview another zone's look where you are standing (cycles all zones, then off) |
 | F11 | Debug views: depth, sky openness |
@@ -230,7 +243,7 @@ Third-party: MinHook (BSD-2), see `src/third_party/minhook/LICENSE.txt`.
 `tools/install.ps1` rebuilds and installs only while the game is closed, keeps a rollback DLL/settings copy, preserves
 the existing INI and verifies its hash. The installation receipt is `build/install-receipt.json`.
 `tools/check.ps1 [-IncludeDevice]` runs one bounded validation pass and saves reports under `build/`.
-`tools/package.ps1` requires a clean committed checkout, rebuilds it and creates `dist/NieRWeather-0.5.2.zip` with
+`tools/package.ps1` requires a clean committed checkout, rebuilds it and creates `dist/NieRWeather-0.6.0.zip` with
 a source commit/DLL hash manifest. A passing validation fingerprint must match the current source/tests/tools;
 stale results are refused. Packages contain no personal settings, logs or saves.
 

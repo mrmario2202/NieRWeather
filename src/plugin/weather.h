@@ -44,6 +44,7 @@ public:
     WeatherOutput Update(const GameState& gs, float dt, float openness);
 
     // debug / hotkeys
+    void RequestStatus() { pendingStatus_ = true; } // silent HUD query; never changes simulation
     void ForceNext();
     void ForceClear();
     void CyclePreviewZone();               // debug: show another zone's look here (F8)
@@ -87,6 +88,7 @@ private:
     bool frozen_ = false;
     bool pendingAnnounce_ = false; // approaching alert deferred until the event is eligible
     bool pendingSelection_ = false; // latest hotkey choice, including Clear; transient and coalesced
+    bool pendingStatus_ = false; // coalesced read-only request, not checkpointed
     bool seenEvent_ = false, easingAnnounced_ = false;
     int seenZone_ = Zone_None;
     EventKind clearedKind_ = EventKind::None;

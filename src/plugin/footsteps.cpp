@@ -64,6 +64,12 @@ void FootstepSynth::Start(const Event& e) {
     }
 }
 
+void FootstepSynth::DiscardTransientEvents() {
+    // Only the consumer advances tail_; a producer that publishes later remains queued normally.
+    tail_.store(head_.load(std::memory_order_acquire), std::memory_order_release);
+    for (auto& voice : v_) voice.active = false;
+}
+
 void FootstepSynth::Mix(float* out, uint32_t frames, float master) {
     // drain the trigger queue
     uint32_t t = tail_.load(std::memory_order_relaxed);

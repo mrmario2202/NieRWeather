@@ -14,6 +14,8 @@ public:
     // gain ~0..1.5 (1 = normal step), pan -1..1, heavy = landing / run (bigger, longer)
     void Trigger(StepKind kind, float gain, float pan, bool heavy);
     void Mix(float* interleavedStereo, uint32_t frames, float master);
+    // Consumer/audio thread only: discard expired queued events and playing voices after an output outage.
+    void DiscardTransientEvents();
 
 private:
     struct Event { uint8_t kind; uint8_t heavy; float gain, pan; };

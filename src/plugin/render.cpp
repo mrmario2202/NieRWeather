@@ -209,7 +209,7 @@ struct Renderer {
     bool stepLeft = false;
     double stepLastLog = 0;
     int wetCalls = 0;
-    bool keyDown[5] = {};
+    bool keyDown[6] = {};
     int debugView = 0;
     bool presentSeen = false;
 } R;
@@ -592,6 +592,10 @@ struct StateBackup {
     ID3D11Buffer* vsCB = nullptr; ID3D11Buffer* psCB = nullptr;
     ID3D11ShaderResourceView* psSRV[4] = {}; ID3D11ShaderResourceView* vsSRV[3] = {};
     ID3D11SamplerState* psSamp = nullptr;
+    // Dynamic-linkage instances are part of the shader binding, not the shader object.
+    ID3D11ClassInstance* classes[5][D3D11_SHADER_MAX_INTERFACES] = {};
+    UINT classN[5] = {}; // VS, PS, GS, HS, DS
+
 
     void Save(ID3D11DeviceContext* c) {
         c->OMGetRenderTargetsAndUnorderedAccessViews(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, rtv, &dsv,
@@ -599,16 +603,19 @@ struct StateBackup {
         c->OMGetBlendState(&blend, blendFactor, &sampleMask);
         c->OMGetDepthStencilState(&ds, &stencilRef);
         c->RSGetState(&rs);
+        vpN = D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
         c->RSGetViewports(&vpN, vp);
         c->IAGetInputLayout(&layout);
         c->IAGetPrimitiveTopology(&topo);
         c->IAGetVertexBuffers(0, 1, &vb, &vbStride, &vbOffset);
         c->IAGetIndexBuffer(&ib, &ibFmt, &ibOffset);
-        c->VSGetShader(&vs, nullptr, nullptr);
-        c->PSGetShader(&ps, nullptr, nullptr);
-        c->GSGetShader(&gs, nullptr, nullptr);
-        c->HSGetShader(&hs, nullptr, nullptr);
-        c->DSGetShader(&dsh, nullptr, nullptr);
+        // GetShader counts are in/out capacities; reset them on every Save/Restore reuse.
+        for (auto& n : classN) n = D3D11_SHADER_MAX_INTERFACES;
+        c->VSGetShader(&vs, classes[0], &classN[0]);
+        c->PSGetShader(&ps, classes[1], &classN[1]);
+        c->GSGetShader(&gs, classes[2], &classN[2]);
+        c->HSGetShader(&hs, classes[3], &classN[3]);
+        c->DSGetShader(&dsh, classes[4], &classN[4]);
         c->VSGetConstantBuffers(0, 1, &vsCB);
         c->PSGetConstantBuffers(0, 1, &psCB);
         c->PSGetShaderResources(0, 4, psSRV);
@@ -639,11 +646,11 @@ struct StateBackup {
         c->IASetPrimitiveTopology(topo);
         c->IASetVertexBuffers(0, 1, &vb, &vbStride, &vbOffset);
         c->IASetIndexBuffer(ib, ibFmt, ibOffset);
-        c->VSSetShader(vs, nullptr, 0);
-        c->PSSetShader(ps, nullptr, 0);
-        c->GSSetShader(gs, nullptr, 0);
-        c->HSSetShader(hs, nullptr, 0);
-        c->DSSetShader(dsh, nullptr, 0);
+        c->VSSetShader(vs, classes[0], classN[0]);
+        c->PSSetShader(ps, classes[1], classN[1]);
+        c->GSSetShader(gs, classes[2], classN[2]);
+        c->HSSetShader(hs, classes[3], classN[3]);
+        c->DSSetShader(dsh, classes[4], classN[4]);
         c->VSSetConstantBuffers(0, 1, &vsCB);
         c->PSSetConstantBuffers(0, 1, &psCB);
         c->PSSetShaderResources(0, 4, psSRV);
@@ -651,6 +658,8 @@ struct StateBackup {
         c->PSSetSamplers(0, 1, &psSamp);
         for (auto& r : rtv) SafeRelease(r);
         for (auto& view : uav) SafeRelease(view);
+        for (auto& stage : classes) for (auto& instance : stage) SafeRelease(instance);
+        for (auto& n : classN) n = 0;
         SafeRelease(dsv); SafeRelease(blend); SafeRelease(ds); SafeRelease(rs); SafeRelease(layout);
         SafeRelease(vb); SafeRelease(ib); SafeRelease(vs); SafeRelease(ps); SafeRelease(gs); SafeRelease(hs); SafeRelease(dsh);
         SafeRelease(vsCB); SafeRelease(psCB); SafeRelease(psSRV[0]); SafeRelease(psSRV[1]); SafeRelease(psSRV[2]); SafeRelease(psSRV[3]);
@@ -1330,10 +1339,10 @@ static void PollHotkeys() {
     DWORD pid = 0;
     GetWindowThreadProcessId(fg, &pid);
     if (pid != GetCurrentProcessId()) return;
-    const int keys[5] = {VK_F9, VK_F10, VK_F11, VK_F8, VK_F7};
+    const int keys[6] = {VK_F9, VK_F10, VK_F11, VK_F8, VK_F7, VK_F6};
     // Alt/Ctrl/Shift + F-key chords belong to overlays and recorders (Alt+F10 = NVIDIA "save replay")
     bool mod = (GetAsyncKeyState(VK_MENU) | GetAsyncKeyState(VK_CONTROL) | GetAsyncKeyState(VK_SHIFT)) & 0x8000;
-    for (int i = 0; i < 5; ++i) {
+    for (int i = 0; i < 6; ++i) {
         bool down = (GetAsyncKeyState(keys[i]) & 0x8000) != 0;
         if (mod && down) { R.keyDown[i] = true; continue; }   // swallow: no action now, none on release either
         if (down && !R.keyDown[i]) {
@@ -1342,6 +1351,7 @@ static void PollHotkeys() {
             if (i == 2) { R.debugView = (R.debugView + 1) % 3; Log("debug view %d", R.debugView); }
             if (i == 3) g_weather.CyclePreviewZone();
             if (i == 4) g_weather.ForceStrike();
+            if (i == 5) g_weather.RequestStatus();
         }
         R.keyDown[i] = down;
     }
@@ -1383,13 +1393,16 @@ static void FrameUpdate() {
             R.gameEnvGain = R.gameSeGain = 1.f;
         }
     }
+    AudioSetAlertGain(g_cfg.volume * g_cfg.announcementVolume * R.gameSeGain, g_cfg.announcements);
     // weather alert: an incoming-call ring and a HUD panel when new weather becomes visible (not in test freeze mode,
     // so screenshot comparisons stay clean)
     if (R.wo.announce && g_cfg.announcements && !g_weather.Frozen()) {
         const wchar_t *place = nullptr, *body = nullptr;
-        AlertText(R.wo.announceZone, R.wo.announceKind, &place, &body, R.wo.announcePhase);
+        AlertText(R.wo.announceZone, R.wo.announceKind, &place, &body, R.wo.announcePhase,
+                  &R.wo.look, R.wo.groundWet, R.wo.snowCover);
         HudShow(place, body);
-        if (R.wo.announcePhase == AlertPhase::Approaching || R.wo.announcePhase == AlertPhase::Selected || g_cfg.lifecycleAnnouncementSound)
+        if (R.wo.announcePhase != AlertPhase::Status &&
+            (R.wo.announcePhase == AlertPhase::Approaching || R.wo.announcePhase == AlertPhase::Selected || g_cfg.lifecycleAnnouncementSound))
             AudioPlayAlert(g_cfg.volume * g_cfg.announcementVolume * R.gameSeGain);
         Log("announce: %s in %s phase=%d", EventKindName(R.wo.announceKind), ZoneName(R.wo.announceZone), (int)R.wo.announcePhase);
     }
@@ -1416,6 +1429,7 @@ static void FrameUpdate() {
                 Log("audio -> %s intensity %.2f fade %.0fs", wxa::weatherName(R.wo.audioType), R.wo.audioIntensity, R.wo.audioFade);
         }
         s->setMasterGain(g_cfg.volume * R.gameEnvGain);
+        s->setShelterDetailGain(g_cfg.shelterDetailVolume);
         s->setDuck(R.wo.audioDuck, R.wo.audioDuck > 0.5f ? 0.3f : 1.5f);
         s->setMuffle(1.f - R.openness, 1.0f);
         if (R.wo.thunderDelay >= 0.f) AudioScheduleThunder(R.wo.thunderDelay, R.wo.thunderDistance, R.wo.boltX, R.wo.boltZ);
@@ -1615,7 +1629,7 @@ static void CaptureBackbuffer(const std::wstring& path) {
 // Weather alert panel, drawn over the finished frame (the game's HUD included).
 static void DrawHud() {
     if (!HudActive() || !R.bbRTV || !R.ctx || R.bbDesc.SampleDesc.Count != 1) return;
-    bool hidden = IsPausedUI(R.gs) || IsSuppressed(R.gs);
+    bool hidden = IsPausedUI(R.gs) || IsSuppressed(R.gs) || g_weather.Frozen();
     t_inOurCode = true;
     StateBackup sb;
     sb.Save(R.ctx);

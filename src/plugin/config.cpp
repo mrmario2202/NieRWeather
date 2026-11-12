@@ -34,6 +34,8 @@ static const char* kDefaultIni =
     "PersistWeather=1\n"
     "; Weather sound volume (0.0 - 2.0)\n"
     "Volume=0.8\n"
+    "; Nearby roof taps/eaves drips only (0.0 - 2.0); 0 retains distant muffled weather.\n"
+    "ShelterDetailVolume=1.0\n"
     "; Also follow the game's own sliders: Master x Environment for weather, Master x Sound Effects for footsteps / alerts\n"
     "FollowGameVolume=1\n"
     "; Splashy / crunchy footsteps on wet ground, puddles and snow (volume relative to Volume)\n"
@@ -57,6 +59,7 @@ static const char* kDefaultIni =
     "DrawMode=Auto\n"
     "; F9 = start the next weather type now (rain -> storm -> snow -> clear), F10 = clear weather\n"
     "; Debug keys: F11 = cycle debug views, F8 = preview another zone's look here, F7 = lightning strike\n"
+    "; F6 = show current local weather without changing it (silent HUD card)\n"
     "Hotkeys=1\n"
     "; Write the game's render pass structure to the log (helps diagnose drawing problems)\n"
     "LogFrameStructure=1\n"
@@ -168,11 +171,42 @@ static bool GetB(const char* sec, const char* key, bool def) {
     return def;
 }
 
-void LoadConfig() {
+struct IniSignature {
+    FILETIME written = {};
+    DWORD sizeHigh = 0, sizeLow = 0;
+};
+static IniSignature g_loadedSignature, g_pendingSignature;
+static bool g_haveLoadedSignature = false, g_havePendingSignature = false;
+static bool SameSignature(const IniSignature& a, const IniSignature& b) {
+    return CompareFileTime(&a.written, &b.written) == 0 && a.sizeHigh == b.sizeHigh && a.sizeLow == b.sizeLow;
+}
+static bool SignatureFromHandle(HANDLE file, IniSignature* out) {
+    BY_HANDLE_FILE_INFORMATION info = {};
+    if (!GetFileInformationByHandle(file, &info)) return false;
+    *out = {info.ftLastWriteTime, info.nFileSizeHigh, info.nFileSizeLow};
+    return true;
+}
+struct IniReadGuard {
+    HANDLE file = INVALID_HANDLE_VALUE;
+    explicit IniReadGuard(const wchar_t* path) {
+        // Deny concurrent writers and atomic replacement while all profile reads run.
+        file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    }
+    ~IniReadGuard() { if (file != INVALID_HANDLE_VALUE) CloseHandle(file); }
+};
+static bool TryLoadConfig(const IniSignature* expected = nullptr) {
+    const std::wstring path = IniPath();
+    // Drop cached profile data before taking the guard; cache flushing may need write access.
+    WritePrivateProfileStringW(nullptr, nullptr, nullptr, path.c_str());
+    IniReadGuard read(path.c_str());
+    IniSignature before;
+    if (read.file == INVALID_HANDLE_VALUE || !SignatureFromHandle(read.file, &before) ||
+        (expected && !SameSignature(before, *expected))) return false;
     Config c;
     c.enabled = GetB("General", "Enabled", true);
     c.persistWeather = GetB("General", "PersistWeather", true);
     c.volume = GetF("General", "Volume", 0.8f, 0.f, 2.f);
+    c.shelterDetailVolume = GetF("General", "ShelterDetailVolume", 1.f, 0.f, 2.f);
     c.wetFootsteps = GetB("General", "WetFootsteps", false);
     c.footstepVolume = GetF("General", "FootstepVolume", 1.0f, 0.f, 2.f);
     c.announcements = GetB("General", "Announcements", true);
@@ -243,18 +277,37 @@ void LoadConfig() {
     strncpy(c.forceWeather, fw.c_str(), sizeof(c.forceWeather) - 1);
     c.debugView = (int)GetF("Debug", "DebugView", 0.f, 0.f, 2.f);
     c.countContextCalls = GetB("Debug", "CountContextCalls", false);
+    IniSignature after;
+    if (!SignatureFromHandle(read.file, &after) || !SameSignature(before, after)) return false;
     g_cfg = c;
+    g_loadedSignature = after;
+    g_haveLoadedSignature = true;
+    g_havePendingSignature = false;
+    return true;
 }
 
-static FILETIME g_iniTime = {};
+void LoadConfig() {
+    if (!TryLoadConfig()) Log("config: INI busy or unreadable - keeping current settings");
+}
+
 bool ReloadConfigIfChanged() {
-    WIN32_FILE_ATTRIBUTE_DATA fa;
-    if (!GetFileAttributesExW(IniPath().c_str(), GetFileExInfoStandard, &fa)) return false;
-    bool first = !(g_iniTime.dwLowDateTime | g_iniTime.dwHighDateTime);
-    if (CompareFileTime(&fa.ftLastWriteTime, &g_iniTime) == 0) return false;
-    g_iniTime = fa.ftLastWriteTime;
-    if (first) return false;   // just remember the time of the file loaded at startup
-    LoadConfig();
+    WIN32_FILE_ATTRIBUTE_DATA fa = {};
+    if (!GetFileAttributesExW(IniPath().c_str(), GetFileExInfoStandard, &fa)) {
+        g_havePendingSignature = false;
+        return false;
+    }
+    const IniSignature observed = {fa.ftLastWriteTime, fa.nFileSizeHigh, fa.nFileSizeLow};
+    if (g_haveLoadedSignature && SameSignature(observed, g_loadedSignature)) {
+        g_havePendingSignature = false;
+        return false;
+    }
+    // Debounce using consecutive poll observations, never by sleeping on the render thread.
+    if (!g_havePendingSignature || !SameSignature(observed, g_pendingSignature)) {
+        g_pendingSignature = observed;
+        g_havePendingSignature = true;
+        return false;
+    }
+    if (!TryLoadConfig(&observed)) return false; // busy/changed: retain last good settings and retry
     Log("config: NieRWeather.ini changed - reloaded (Enabled and DrawMode still need a restart)");
     return true;
 }

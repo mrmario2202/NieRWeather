@@ -23,7 +23,7 @@ static CreateFn g_create = nullptr;
 static bool g_engineCallbackRegistered = false;
 static std::atomic<HRESULT> g_error{S_OK};
 static std::atomic<bool> g_outputReady{false};
-static std::atomic<uint32_t> g_outputGeneration{0}, g_recoveryCount{0};
+static std::atomic<uint32_t> g_outputGeneration{0}, g_recoveryCount{0}, g_transientDiscardCount{0};
 // The event and synths live for the process, including after async shutdown.
 // The detached worker alone touches engine/voice pointers after AudioInit.
 static void SignalError(HRESULT hr) {
@@ -122,8 +122,16 @@ static void MixFootsteps(float* out, uint32_t frames) {
 // ---- weather alert ring (alert_ring.h): requested from any thread, generated here on the audio worker
 static std::atomic<uint32_t> g_alertReq{0};
 static std::atomic<float> g_alertGain{0.8f};
+static std::atomic<bool> g_alertEnabled{true};
+static float g_alertGainCurrent = 0.f; // worker-owned gain ramp
+static bool g_alertStopping = false; // disabled rings never resume when re-enabled
 static uint32_t g_alertSeen = 0;
 static AlertRing g_ring;
+
+void AudioSetAlertGain(float gain, bool enabled) {
+    g_alertGain.store(std::isfinite(gain) ? fmaxf(0.f, fminf(gain, 2.f)) : 0.f);
+    g_alertEnabled.store(enabled, std::memory_order_release);
+}
 
 void AudioPlayAlert(float gain) {
     g_alertGain.store(std::isfinite(gain) ? fmaxf(0.f, fminf(gain, 2.f)) : 0.f);
@@ -131,9 +139,37 @@ void AudioPlayAlert(float gain) {
 }
 
 static void MixAlert(float* out, uint32_t frames) {
+    const bool enabled = g_alertEnabled.load(std::memory_order_acquire);
     uint32_t req = g_alertReq.load(std::memory_order_acquire);
-    if (req != g_alertSeen) { g_alertSeen = req; g_ring.Start(g_alertGain.load(std::memory_order_relaxed)); }
-    g_ring.Mix(out, frames, (float)kRate);
+    if (!enabled) { g_alertSeen = req; g_alertStopping = true; }
+    else if (req != g_alertSeen) {
+        g_alertSeen = req; g_alertStopping = false; g_ring.Start(1.f);
+    }
+    const float target = enabled && !g_alertStopping ? g_alertGain.load(std::memory_order_relaxed) : 0.f;
+    const float c = 1.f - expf(-1.f / (.015f * kRate));
+    while (frames) {
+        const uint32_t n = frames < kFrames ? frames : kFrames;
+        float ring[kFrames * 2] = {};
+        g_ring.Mix(ring, n, (float)kRate); // keep elapsed time advancing even at zero gain
+        for (uint32_t f = 0; f < n; ++f) {
+            g_alertGainCurrent += (target - g_alertGainCurrent) * c;
+            if (fabsf(target - g_alertGainCurrent) < 1e-6f) g_alertGainCurrent = target;
+            out[2*f] += ring[2*f] * g_alertGainCurrent;
+            out[2*f+1] += ring[2*f+1] * g_alertGainCurrent;
+        }
+        if (g_alertStopping && g_alertGainCurrent == 0.f) g_ring.Discard();
+        out += n * 2; frames -= n;
+    }
+}
+
+static void DiscardTransientAudio() {
+    // Worker/consumer ownership only; never reset producer counters or ambient/morph state.
+    if (g_synth) g_synth->discardTransientEvents();
+    if (auto* feet = Footsteps()) feet->DiscardTransientEvents();
+    g_ring.Discard();
+    g_alertSeen = g_alertReq.load(std::memory_order_acquire);
+    g_alertGainCurrent = 0.f; g_alertStopping = false;
+    g_transientDiscardCount.fetch_add(1);
 }
 
 static HRESULT Submit(int i) {
@@ -193,6 +229,7 @@ static void AudioThread() {
         }
         if (!g_run.load()) break;
         if (prime) {
+            if (recovering) DiscardTransientAudio();
             for (int i = 0; i < kBuffers && g_run.load() && SUCCEEDED(hr); ++i) {
                 hr = Submit(next);
                 next = (next + 1) % kBuffers;
@@ -270,8 +307,8 @@ void AudioInjectOutputFault() {
 }
 
 void AudioLogStatus() {
-    Log("cmd: audio running=%d ready=%d generation=%u recoveries=%u error=0x%08lx",
-        (int)g_run.load(), (int)g_outputReady.load(), g_outputGeneration.load(), g_recoveryCount.load(), g_error.load());
+    Log("cmd: audio running=%d ready=%d generation=%u recoveries=%u error=0x%08lx discards=%u",
+        (int)g_run.load(), (int)g_outputReady.load(), g_outputGeneration.load(), g_recoveryCount.load(), g_error.load(), g_transientDiscardCount.load());
 }
 
 wxa::WeatherSynth* Synth() { return g_synth; }
@@ -281,6 +318,7 @@ void AudioScheduleThunder(float delaySec, float distance01, float strikeX, float
 }
 
 void AudioTick(float dt, float camX, float camZ, float camRightX, float camRightZ) {
+    if (!g_outputReady.load()) { g_thunderAt = -1.f; return; }
     if (g_thunderAt >= 0.f) {
         g_thunderAt -= dt;
         if (g_thunderAt < 0.f && g_synth) {

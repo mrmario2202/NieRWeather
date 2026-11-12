@@ -16,6 +16,7 @@ void AudioScheduleThunder(float delaySec, float distance01, float strikeX, float
 // call once per frame (handles delayed thunder). camRight = the camera's right vector in world xz
 void AudioTick(float dt, float camX, float camZ, float camRightX, float camRightZ);
 void AudioSetFootstepGain(float g);   // user volume * footstep volume
-void AudioPlayAlert(float gain);      // weather alert ring (any thread)
+void AudioPlayAlert(float gain);      // trigger ring; does not override the enabled flag (any thread)
+void AudioSetAlertGain(float gain, bool enabled); // per-frame live ring gain/disable; disabling cancels, not pauses
 
 }  // namespace nw

@@ -27,6 +27,7 @@ void Log(const char* fmt, ...) {
 void FootstepsInit(float) {}
 FootstepSynth* Footsteps() { return nullptr; }
 void FootstepSynth::Mix(float*, uint32_t, float) {}
+void FootstepSynth::DiscardTransientEvents() {}
 }
 static void require(bool ok, const char* message) {
     if (!ok) { fprintf(stderr, "FAIL: %s\n", message); std::exit(1); }
@@ -73,6 +74,7 @@ int main(int argc, char** argv) {
         return 0;
     }
     require(waitFor(stable, 1, 10000), "recovery remains healthy for five seconds");
+    require(nw::g_transientDiscardCount.load() >= 1, "real recovery path discarded stale one-shots before priming");
     require(recovered.load() >= 1, "replacement submitted buffers and started output");
     require(nw::Synth() == synth && !synth->idle(), "synth and active weather retained");
     if (initial) {

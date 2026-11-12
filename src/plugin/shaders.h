@@ -102,6 +102,7 @@ float PuddleNoise(float2 xz)
 // screen pixel -> world position, using the game's linear depth and projection (right-handed, view looks down -z)
 float3 WorldPosAt(int2 spx)
 {
+    spx = clamp(spx, int2(0, 0), int2(gScreen.xy) - 1);
     float2 uv = (spx + 0.5) * gScreen.zw;
     float d = ViewZ(RawDepthAt(uv));
     float2 ndc = float2(uv.x * 2 - 1, 1 - uv.y * 2);
@@ -380,17 +381,29 @@ float4 PS_Atmosphere(FsOut i) : SV_Target
             if ((gWet.x > 0.002 && dist < 90) || (gSnow.x > 0.002 && dist < 160))
             {
                 float3 p = pw;
-                float3 pxp = WorldPosAt(px + int2(1, 0)), pxn = WorldPosAt(px - int2(1, 0));
-                float3 pyp = WorldPosAt(px + int2(0, 1)), pyn = WorldPosAt(px - int2(0, 1));
-                // use the neighbour on the same surface (smaller step) to avoid smearing across edges
-                float3 dx = length(pxp - p) < length(p - pxn) ? pxp - p : p - pxn;
-                float3 dy = length(pyp - p) < length(p - pyn) ? pyp - p : p - pyn;
-                float3 n = normalize(cross(dy, dx));
+                // One depth texel can cover several output pixels in Present/upscaled modes.
+                // A one-output-pixel stencil then chooses repeated depth and reconstructs a
+                // camera-facing normal. Span at least one depth texel; matching sizes keep step=1.
+                int2 ds = max(int2(1, 1), int2(ceil(gScreen.xy / max(gDepthSize.xy, 1.0))));
+                float3 pxp = WorldPosAt(px + int2(ds.x, 0)), pxn = WorldPosAt(px - int2(ds.x, 0));
+                float3 pyp = WorldPosAt(px + int2(0, ds.y)), pyn = WorldPosAt(px - int2(0, ds.y));
+                float3 dxp = pxp - p, dxn = p - pxn, dyp = pyp - p, dyn = p - pyn;
+                // Use a full one-sided derivative at screen edges, not a clamped zero/partial step.
+                if (px.x < ds.x) dxn = dxp;
+                if (px.x + ds.x >= gScreen.x) dxp = dxn;
+                if (px.y < ds.y) dyn = dyp;
+                if (px.y + ds.y >= gScreen.y) dyp = dyn;
+                // Prefer the neighbour on the same surface to avoid smearing across depth edges.
+                float3 dx = length(dxp) < length(dxn) ? dxp : dxn;
+                float3 dy = length(dyp) < length(dyn) ? dyp : dyn;
+                float3 n = cross(dy, dx);
+                n *= rsqrt(max(dot(n, n), 1e-20));
                 float3 toCam = gCamPosTime.xyz - p;
                 if (dot(n, toCam) < 0) n = -n;
-                // flatness: normals from opposite neighbour pairs agree on smooth ground, disagree on grass/rubble
-                float3 n2 = normalize(cross(pyn - p, pxn - p));
-                float3 n3 = normalize(cross(pyp - p, pxp - p));
+                // Opposite-neighbour normals agree on smooth ground, disagree on grass/rubble.
+                float3 n2 = cross(dyn, dxn), n3 = cross(dyp, dxp);
+                n2 *= rsqrt(max(dot(n2, n2), 1e-20));
+                n3 *= rsqrt(max(dot(n3, n3), 1e-20));
                 float flat = saturate((abs(dot(n2, n3)) - 0.94) / 0.05);
 
                 float up = saturate((n.y - 0.80) / 0.15);

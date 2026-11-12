@@ -399,6 +399,7 @@ const char* WeatherSystem::DescribeState(char* buf, size_t n) const {
 
 WeatherOutput WeatherSystem::Update(const GameState& gs, float dt, float openness) {
     WeatherOutput out;
+    if (!g_cfg.announcements || frozen_) pendingStatus_ = false;
     // A restored event must not age/dry while the player sits at the title screen.
     if (restoredWaitingForWorld_) {
         if (!gs.valid || !gs.worldLoaded || !gs.cameraValid) { out.audioDuck = 1; return out; }
@@ -639,6 +640,13 @@ WeatherOutput WeatherSystem::Update(const GameState& gs, float dt, float opennes
         out.audioFade = 8.f;
     }
     Checkpoint(gs, dt);
+    // A query observes this frame after the complete local look/surface outputs exist. It does not
+    // consume RNG, change cooldowns or replace a start/selection/lifecycle alert on the same frame.
+    if (pendingStatus_ && !out.announce && !paused && !suppressed && out.zone > Zone_None) {
+        pendingStatus_ = false;
+        out.announce = true; out.announceZone = out.zone; out.announceKind = shownKind_;
+        out.announcePhase = AlertPhase::Status;
+    }
     return out;
 }
 

@@ -36,5 +36,55 @@ int main() {
         nw::MixFootsteps(buf, 480);
     }
     for (float x : buf) check(x == 0.f, "muted footsteps produce exact silence even with queued triggers");
+    // Recovery drops active voices as well as pending producer events, without resetting gain controls.
+    wxa::WeatherSynth recovered;
+    nw::g_synth=&recovered;
+    nw::AudioSetFootstepGain(4.f);
+    nw::Footsteps()->Trigger(nw::StepKind::Puddle,1.f,0.f,true);
+    memset(buf,0,sizeof buf); nw::MixFootsteps(buf,480);
+    nw::Footsteps()->Trigger(nw::StepKind::Snow,1.f,0.f,true);
+    recovered.triggerThunder(0.f); recovered.render(buf,480); recovered.triggerThunder(0.f);
+    nw::AudioSetAlertGain(1.f,true); nw::AudioPlayAlert(1.f);
+    memset(buf,0,sizeof buf); nw::MixAlert(buf,480); nw::AudioPlayAlert(1.f);
+    nw::DiscardTransientAudio();
+    recovered.render(buf,480); nw::MixFootsteps(buf,480); nw::MixAlert(buf,480);
+    for(float x:buf) check(x==0.f,"recovery discards queued and playing footsteps/ring/thunder");
+    nw::Footsteps()->Trigger(nw::StepKind::Puddle,1.f,0.f,true);
+    memset(buf,0,sizeof buf); nw::MixFootsteps(buf,480);
+    float fresh=0;for(float x:buf)fresh+=fabsf(x);
+    check(fresh>0,"fresh footsteps still work after discard");
+    recovered.triggerThunder(0.f); recovered.render(buf,480);
+    fresh=0;for(float x:buf)fresh+=fabsf(x);
+    check(fresh>0,"fresh thunder works after discard");
+    nw::g_synth=nullptr;
+
+    // Live gain is independent from the trigger and ramps rather than stepping.
+    nw::g_ring=nw::AlertRing{}; nw::g_alertGainCurrent=0.f;
+    nw::g_alertReq.store(0);nw::g_alertSeen=0;nw::g_alertStopping=false;
+    nw::AudioSetAlertGain(1.f,true);nw::AudioPlayAlert(1.f);
+    memset(buf,0,sizeof buf);nw::MixAlert(buf,1);
+    check(nw::g_alertGainCurrent>0 && nw::g_alertGainCurrent<.01f,"ring gain has a smooth attack");
+    for(int b=0;b<12;++b){memset(buf,0,sizeof buf);nw::MixAlert(buf,480);}
+    nw::AudioSetAlertGain(0.f,true);
+    for(int b=0;b<73;++b){memset(buf,0,sizeof buf);nw::MixAlert(buf,480);}
+    check(nw::g_ring.Active(),"mute fixture still inside third ring, not naturally finished");
+    for(float x:buf)check(x==0.f,"live ring gain zero mutes an already playing tone");
+    nw::AudioSetAlertGain(1.f,true);
+    for(int b=0;b<10;++b){memset(buf,0,sizeof buf);nw::MixAlert(buf,480);}
+    fresh=0;for(float x:buf)fresh+=fabsf(x);
+    check(fresh>0,"live unmute resumes current ring time without another trigger");
+    nw::AudioPlayAlert(1.f);memset(buf,0,sizeof buf);nw::MixAlert(buf,480);
+    nw::AudioSetAlertGain(1.f,false);nw::AudioPlayAlert(1.f);
+    for(int b=0;b<35;++b){memset(buf,0,sizeof buf);nw::MixAlert(buf,480);}
+    check(!nw::g_ring.Active(),"disabling announcements cancels active ring after short ramp");
+    nw::AudioSetAlertGain(1.f,true);memset(buf,0,sizeof buf);nw::MixAlert(buf,480);
+    for(float x:buf)check(x==0.f,"reenabling never replays active or pending disabled alerts");
+    nw::AudioPlayAlert(1.f);
+    for(int b=0;b<5;++b){memset(buf,0,sizeof buf);nw::MixAlert(buf,480);}
+    fresh=0;for(float x:buf)fresh+=fabsf(x);
+    check(fresh>0,"fresh ring request works after reenable");
+    nw::g_thunderAt=1.f;nw::g_outputReady.store(false);
+    nw::AudioTick(.01f,0,0,1,0);
+    check(nw::g_thunderAt<0,"unavailable output drops delayed render-thread thunder");
     printf("PASS: final mix safety; stressed raw peak %.3f protected %.3f\n", rawPeak, safePeak);
 }

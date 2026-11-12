@@ -5,6 +5,7 @@
 #include <limits>
 #include <cstring>
 #include <cwchar>
+#include <vector>
 
 namespace nw { Config g_cfg; }
 using namespace nw;
@@ -23,6 +24,18 @@ static WeatherOutput tick(WeatherSystem& weather, const GameState& gs, int frame
     for (int i = 0; i < frames; ++i) out = weather.Update(gs, 0.1f, 1.f);
     check(std::isfinite(out.look.rain + out.look.snow + out.look.sand + out.groundWet + out.snowCover), "finite simulation");
     return out;
+}
+static std::vector<unsigned char> snapshot(WeatherSystem& weather) {
+    wchar_t dir[MAX_PATH], path[MAX_PATH];
+    check(GetTempPathW(MAX_PATH,dir)>0 && GetTempFileNameW(dir,L"nws",0,path)!=0,"status snapshot temp file");
+    check(weather.SaveState(path),"status snapshot saved");
+    FILE* file=_wfopen(path,L"rb"); check(file!=nullptr,"read status snapshot");
+    check(fseek(file,0,SEEK_END)==0,"size status snapshot"); long length=ftell(file);
+    check(length>0 && length<4096 && fseek(file,0,SEEK_SET)==0,"bounded status snapshot");
+    std::vector<unsigned char> bytes((size_t)length);
+    const bool read=fread(bytes.data(),1,bytes.size(),file)==bytes.size();
+    const bool closed=fclose(file)==0; DeleteFileW(path);
+    check(read && closed,"complete status snapshot read");return bytes;
 }
 int main() {
     auto gs = world();
@@ -189,5 +202,56 @@ int main() {
     AlertText(Zone_Desert,EventKind::Normal,&place,&body,AlertPhase::Selected);
     check(std::wcsstr(body,L"Selected: Rain") && std::wcsstr(body,L"local: Snow"),
           "selection reports configured regional palette separately");
+    // Read-only status must not perturb a natural event, its RNG/surfaces, or lifecycle priority.
+    g_cfg=Config{}; g_cfg.chance=1; g_cfg.firstCheckSooner=false; g_cfg.checkIntervalMin=.5f;
+    g_cfg.minDurationMin=g_cfg.maxDurationMin=1.5f; g_cfg.fadeSeconds=1;
+    g_cfg.lifecycleAnnouncements=true; g_cfg.announcementCooldownSeconds=10;
+    WeatherSystem queried; queried.Init(); WeatherSystem control = queried; int statusCount=0;
+    for(int i=0;i<1450;++i) {
+        if(i%7==0) {queried.RequestStatus();queried.RequestStatus();}
+        const auto q=queried.Update(gs,.1f,1), c=control.Update(gs,.1f,1);
+        check(q.look.rain==c.look.rain && q.look.snow==c.look.snow && q.groundWet==c.groundWet && q.snowCover==c.snowCover,
+              "status requests leave visible simulation unchanged");
+        if(c.announce) check(q.announce && q.announcePhase==c.announcePhase && q.announceKind==c.announceKind,
+                            "natural announcements retain priority over status requests");
+        if(q.announce && q.announcePhase==AlertPhase::Status) ++statusCount;
+    }
+    check(statusCount>100,"repeated requests emit status independently of natural cooldown");
+    check(snapshot(queried)==snapshot(control),"status queries preserve exact event, RNG, schedule and surface checkpoint bytes");
+    g_cfg=Config{}; g_cfg.chance=0;
+    WeatherSystem status; status.Init(); status.RequestStatus(); status.RequestStatus();
+    auto card=status.Update(gs,.1f,1);
+    check(card.announce && card.announcePhase==AlertPhase::Status && card.announceKind==EventKind::None,
+          "coalesced clear-weather query emits one status card");
+    check(!status.Update(gs,.1f,1).announce,"coalesced requests do not replay a second card");
+    status.RequestStatus();status.ForceNext();card=status.Update(gs,.1f,1);
+    check(card.announce && card.announcePhase==AlertPhase::Selected,"selection beats simultaneous status");
+    card=status.Update(gs,.1f,1);
+    check(card.announce && card.announcePhase==AlertPhase::Status,"deferred status follows selection once");
+    status.RequestStatus();
+    check(!status.Update(paused,.1f,1).announce && !status.Update(cutscene,.1f,1).announce,
+          "status waits through pause/story protection");
+    card=status.Update(gs,.1f,1);check(card.announce && card.announcePhase==AlertPhase::Status,"latest view returned after hidden query");
+    g_cfg.zoneEnabled[Zone_CityRuins]=false;status.RequestStatus();
+    check(!status.Update(gs,.1f,1).announce,"status respects disabled zone mask");
+    g_cfg.zoneEnabled[Zone_CityRuins]=true;
+    check(status.Update(gs,.1f,1).announce,"status can resume when region is enabled");
+    g_cfg.announcements=false;status.RequestStatus();check(!status.Update(gs,.1f,1).announce,"disabled HUD discards status");
+    g_cfg.announcements=true;check(!status.Update(gs,.1f,1).announce,"reenabling does not resurrect query");
+    status.SetFrozen(true);status.RequestStatus();check(!status.Update(gs,.1f,1).announce,"freeze discards status");
+    status.SetFrozen(false);check(!status.Update(gs,.1f,1).announce,"unfreezing does not resurrect query");
+    Look actual=ZoneLook(Zone_Desert,EventKind::Snow);
+    AlertText(Zone_Desert,EventKind::Snow,&place,&body,AlertPhase::Status,&actual);
+    check(std::wcsstr(body,L"Current: Sandstorm") && !std::wcsstr(body,L"Current: Snow"),
+          "status names actual Auto Desert palette rather than selected global snow mode");
+    g_cfg.regional[Zone_Desert].look=RegionalLook::Snow;actual=ZoneLook(Zone_Desert,EventKind::Normal);
+    AlertText(Zone_Desert,EventKind::Normal,&place,&body,AlertPhase::Status,&actual,0,.8f);
+    check(std::wcsstr(body,L"Current: Snow") && std::wcsstr(body,L"Snow cover remains"),"status follows configured unusual climate");
+    actual=Look{};
+    AlertText(Zone_Desert,EventKind::None,&place,&body,AlertPhase::Status,&actual,.4f,.2f);
+    check(std::wcsstr(body,L"Current: Clear") && std::wcsstr(body,L"Snow cover and wet ground remain"),
+          "clear status accurately retains both lingering surface states");
+    AlertText(Zone_Desert,EventKind::Snow,&place,&body,AlertPhase::Status,&actual,0,0);
+    check(std::wcscmp(body,L"Current: Clear.")==0,"invisible/faded precipitation does not become a false snow status");
     std::puts("PASS: scheduling, regions, unusual weather looks, lifecycle, pause, cutscenes and clearing");
 }

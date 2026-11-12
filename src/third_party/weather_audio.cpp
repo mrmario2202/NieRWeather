@@ -324,6 +324,7 @@ WeatherSynth::WeatherSynth(float sampleRate, uint32_t seed) {
     master_.store(1.0f);
     muffleTarget_.store(0.0f);
     muffleTau_.store(1.0f);
+    shelterDetailTarget_.store(1.f);
     thunderReq_.store(0);
     thunderDist_.store(0.85f);
     thunderPan_.store(NAN);
@@ -371,6 +372,7 @@ void WeatherSynth::reset() {
     duck_ = duckTarget_.load();
     gain_ = master_.load();
     muffle_ = muffleTarget_.load();
+    shelterDetail_ = shelterDetailTarget_.load();
     lim_ = 1.0f;
     rng_.s = keep ? keep : 0x9E3779B9u;
 }
@@ -394,6 +396,9 @@ void WeatherSynth::setMasterGain(float g) { master_.store(std::isfinite(g) ? cla
 void WeatherSynth::setMuffle(float amount, float seconds) {
     muffleTau_.store(clampf(seconds, 0.005f, 30.0f));
     muffleTarget_.store(clampf(amount, 0.0f, 1.0f));
+}
+void WeatherSynth::setShelterDetailGain(float g) {
+    shelterDetailTarget_.store(std::isfinite(g) ? clampf(g, 0.f, 2.f) : 1.f);
 }
 void WeatherSynth::triggerThunder(float d, float pan) {
     thunderDist_.store(clampf(d, 0.0f, 1.0f));
@@ -504,6 +509,13 @@ void WeatherSynth::startThunder(float d, float pan) {
     thunderCooldown_ = 12.0f;
 }
 
+void WeatherSynth::discardTransientEvents() {
+    thunderSeen_ = thunderReq_.load(std::memory_order_acquire);
+    ImpactLayer* impacts[] = {&drops_, &leaves_, &drips_, &roof_, &eaves_};
+    for (auto* layer : impacts) for (auto& voice : layer->v) voice.life = 0;
+    for (auto& voice : thunder_) voice.active = false;
+}
+
 void WeatherSynth::render(float* out, uint32_t frames) {
     const unsigned csr = _mm_getcsr();
     _mm_setcsr(csr | 0x8040);  // FTZ | DAZ: no denormal stalls in decaying filters
@@ -526,6 +538,8 @@ void WeatherSynth::processChunk(float* out, int n) {
 
     const float gTarget = master_.load(std::memory_order_relaxed);
     const float dTarget = duckTarget_.load(std::memory_order_relaxed);
+    const float detailTarget = shelterDetailTarget_.load(std::memory_order_relaxed);
+    const double detailC = 1.0 - std::exp(-1.0 / (0.08 * fs));
     const float gC = 1.0f - std::exp(-1.0f / (0.08f * fs));
     const float dC = 1.0f - std::exp(-1.0f / (duckTau_.load(std::memory_order_relaxed) * fs));
 
@@ -540,7 +554,7 @@ void WeatherSynth::processChunk(float* out, int n) {
 
     // Fully muted (paused, ducked to 0, master 0): skip synthesis; fades keep advancing in render().
     if (gain_ * (1.0f - duck_) < 1e-6f && gTarget * (1.0f - dTarget) < 1e-6f) {
-        gain_ = gTarget; duck_ = dTarget;
+        gain_ = gTarget; duck_ = dTarget; shelterDetail_ = detailTarget;
         // A roll/delayed impact that becomes inaudible belongs to the past.
         // Do not freeze it through a cutscene/menu and replay it when sound returns.
         if (tails) {
@@ -552,7 +566,11 @@ void WeatherSynth::processChunk(float* out, int n) {
         return;
     }
     if (!anyLayer && !tails) {
-        for (int i = 0; i < n; ++i) { gain_ += (gTarget - gain_) * gC; duck_ += (dTarget - duck_) * dC; }
+        for (int i = 0; i < n; ++i) {
+            gain_ += (gTarget - gain_) * gC; duck_ += (dTarget - duck_) * dC;
+            shelterDetail_ += (detailTarget - shelterDetail_) * detailC;
+            if (std::fabs(detailTarget - shelterDetail_) < 1e-6) shelterDetail_ = detailTarget;
+        }
         dcxL_ = dcyL_ = dcxR_ = dcyR_ = 0.0f;
         std::memset(out, 0, sizeof(float) * 2 * n);
         return;
@@ -759,7 +777,9 @@ void WeatherSynth::processChunk(float* out, int n) {
         float g = gain_ * (1.0f - duck_) * mufGain;
         float yl = L[i] - dcxL_ + Rdc * dcyL_; dcxL_ = L[i]; dcyL_ = yl;
         float yr = R[i] - dcxR_ + Rdc * dcyR_; dcxR_ = R[i]; dcyR_ = yr;
-        const float localGain = gain_ * (1.0f - duck_) * muffle_;
+        shelterDetail_ += (detailTarget - shelterDetail_) * detailC;
+        if (std::fabs(detailTarget - shelterDetail_) < 1e-6) shelterDetail_ = detailTarget;
+        const float localGain = gain_ * (1.0f - duck_) * muffle_ * (float)shelterDetail_;
         float ol = mufL_.lp(yl) * g + localL[i] * localGain;
         float orr = mufR_.lp(yr) * g + localR[i] * localGain;
         float pk = std::fabs(ol) > std::fabs(orr) ? std::fabs(ol) : std::fabs(orr);

@@ -12,6 +12,95 @@ static ID3D11Texture2D* texture(DXGI_FORMAT format, UINT bind) {
     check(SUCCEEDED(R.dev->CreateTexture2D(&d, nullptr, &t)), "create WARP fixture texture");
     return t;
 }
+// Real dynamic-linkage bindings, including reuse from one to two PS instances.
+static void checkShaderClasses() {
+    HMODULE compiler=LoadLibraryExW(L"d3dcompiler_47.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
+    g_compile=compiler ? (D3DCompileFn)GetProcAddress(compiler,"D3DCompile") : nullptr;
+    using ReflectFn=HRESULT(WINAPI*)(LPCVOID,SIZE_T,REFIID,void**);
+    auto reflect=compiler ? (ReflectFn)GetProcAddress(compiler,"D3DReflect") : nullptr;
+    check(g_compile && reflect,"class-linkage compiler/reflection available");
+    ID3D11ClassLinkage* linkage=nullptr;
+    check(SUCCEEDED(R.dev->CreateClassLinkage(&linkage)),"create class linkage");
+    const std::string types=R"HLSL(
+interface IColour { float4 Value(); };
+class ColourA : IColour { float4 Value() { return float4(.25,.5,.75,1); } };
+class ColourB : IColour { float4 Value() { return float4(.75,.25,.5,1); } };
+ColourA declaredA; ColourB declaredB;
+)HLSL";
+    auto pixel=[&](const char* tail,UINT expected,UINT* primary,UINT* secondary) {
+        const std::string source=types+tail;
+        auto* blob=Compile(source.c_str(),source.size(),"PS_Link","ps_5_0");
+        check(blob!=nullptr,"compile real interface shader");
+        ID3D11PixelShader* shader=nullptr;
+        check(SUCCEEDED(R.dev->CreatePixelShader(blob->GetBufferPointer(),blob->GetBufferSize(),linkage,&shader)),
+            "create interface pixel shader");
+        ID3D11ShaderReflection* reflection=nullptr;
+        check(SUCCEEDED(reflect(blob->GetBufferPointer(),blob->GetBufferSize(),IID_ID3D11ShaderReflection,
+            (void**)&reflection)),"reflect interface slots");
+        check(reflection->GetNumInterfaceSlots()==expected,"fixture has expected dynamic interface count");
+        *primary=reflection->GetVariableByName("primary")->GetInterfaceSlot(0);
+        if(secondary) *secondary=reflection->GetVariableByName("secondary")->GetInterfaceSlot(0);
+        reflection->Release();blob->Release();return shader;
+    };
+    UINT oneSlot=0,firstSlot=0,secondSlot=0;
+    auto* one=pixel("IColour primary; float4 PS_Link():SV_Target{return primary.Value();}",1,&oneSlot,nullptr);
+    auto* two=pixel("IColour primary; IColour secondary; float4 PS_Link():SV_Target{return (primary.Value()+secondary.Value())*.5;}",
+        2,&firstSlot,&secondSlot);
+    check(oneSlot==0 && firstSlot<2 && secondSlot<2 && firstSlot!=secondSlot,"valid reflected class slots");
+    ID3D11ClassInstance* a=nullptr;ID3D11ClassInstance* b=nullptr;
+    check(SUCCEEDED(linkage->CreateClassInstance("ColourA",0,0,0,0,&a)) &&
+        SUCCEEDED(linkage->CreateClassInstance("ColourB",0,0,0,0,&b)),"create actual stateless colour instances");
+    StateBackup reused;
+    auto roundTrip=[&](ID3D11PixelShader* shader,ID3D11ClassInstance** instances,UINT count) {
+        R.ctx->PSSetShader(shader,instances,count);
+        const ULONG aRefs=refs(a),bRefs=refs(b);
+        reused.Save(R.ctx);
+        R.ctx->PSSetShader(nullptr,nullptr,0);
+        reused.Restore(R.ctx);
+        ID3D11PixelShader* actual=nullptr;ID3D11ClassInstance* actualInstances[2]={};UINT actualCount=2;
+        R.ctx->PSGetShader(&actual,actualInstances,&actualCount);
+        check(actual==shader && actualCount==count,"restore linked shader and interface count");
+        for(UINT i=0;i<count;++i) check(actualInstances[i]==instances[i],"restore actual class-instance identity/order");
+        SafeRelease(actual);for(auto& instance:actualInstances)SafeRelease(instance);
+        check(refs(a)==aRefs && refs(b)==bRefs,"backup releases its instance references after restore");
+    };
+    ID3D11ClassInstance* single[1]={a};roundTrip(one,single,1);
+    ID3D11ClassInstance* pair[2]={};pair[firstSlot]=a;pair[secondSlot]=b;
+    roundTrip(two,pair,2); // fails if a prior output count is reused as the next GetShader capacity
+    // Verify behavior as well as binding identities: the restored PS must output the two class colours' mean.
+    const char vsSource[]=R"HLSL(
+float4 VS_Link(uint id:SV_VertexID):SV_Position {
+float2 uv=float2((id<<1)&2,id&2);return float4(uv*float2(2,-2)+float2(-1,1),0,1);}
+)HLSL";
+    auto* vsCode=Compile(vsSource,sizeof(vsSource)-1,"VS_Link","vs_5_0");
+    check(vsCode!=nullptr,"compile linkage fixture fullscreen VS");ID3D11VertexShader* vs=nullptr;
+    check(SUCCEEDED(R.dev->CreateVertexShader(vsCode->GetBufferPointer(),vsCode->GetBufferSize(),nullptr,&vs)),"create fixture VS");
+    vsCode->Release();R.ctx->VSSetShader(vs,nullptr,0);
+    R.ctx->IASetInputLayout(nullptr);R.ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    auto* colour=texture(DXGI_FORMAT_R32G32B32A32_FLOAT,D3D11_BIND_RENDER_TARGET);
+    ID3D11RenderTargetView* target=nullptr;
+    check(SUCCEEDED(R.dev->CreateRenderTargetView(colour,nullptr,&target)),"create linkage output target");
+    D3D11_VIEWPORT viewport={0,0,16,16,0,1};R.ctx->RSSetViewports(1,&viewport);
+    D3D11_RASTERIZER_DESC rd={};rd.FillMode=D3D11_FILL_SOLID;rd.CullMode=D3D11_CULL_NONE;rd.DepthClipEnable=TRUE;
+    ID3D11RasterizerState* raster=nullptr;check(SUCCEEDED(R.dev->CreateRasterizerState(&rd,&raster)),"create fixture raster state");
+    R.ctx->RSSetState(raster);R.ctx->OMSetRenderTargets(1,&target,nullptr);R.ctx->Draw(3,0);
+    R.ctx->OMSetRenderTargets(0,nullptr,nullptr);
+    D3D11_TEXTURE2D_DESC desc={};colour->GetDesc(&desc);
+    desc.Usage=D3D11_USAGE_STAGING;desc.BindFlags=0;desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+    ID3D11Texture2D* read=nullptr;check(SUCCEEDED(R.dev->CreateTexture2D(&desc,nullptr,&read)),"create linkage output readback");
+    R.ctx->CopyResource(read,colour);R.ctx->Flush();
+    D3D11_MAPPED_SUBRESOURCE m={};HRESULT hr;ULONGLONG start=GetTickCount64();
+    do {hr=R.ctx->Map(read,0,D3D11_MAP_READ,D3D11_MAP_FLAG_DO_NOT_WAIT,&m);
+        if(hr!=DXGI_ERROR_WAS_STILL_DRAWING)break;Sleep(1);
+    }while(GetTickCount64()-start<10000);
+    check(SUCCEEDED(hr),"read linkage output within 10 seconds");
+    const float* p=(const float*)((const char*)m.pData+8*m.RowPitch)+8*4;
+    const bool correct=fabsf(p[0]-.5f)<1e-5f && fabsf(p[1]-.375f)<1e-5f && fabsf(p[2]-.625f)<1e-5f && fabsf(p[3]-1)<1e-5f;
+    R.ctx->Unmap(read,0);check(correct,"restored linkage shader produces the known colour");
+    R.ctx->ClearState();read->Release();target->Release();colour->Release();raster->Release();vs->Release();
+    a->Release();b->Release();one->Release();two->Release();linkage->Release();
+    puts("PASS: real WARP class instances, one-to-two capture reuse, references and restored pixel colour");
+}
 int main() {
     HMODULE dll = LoadLibraryExW(L"d3d11.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
     auto create = (decltype(&D3D11CreateDevice))GetProcAddress(dll, "D3D11CreateDevice");
@@ -111,6 +200,7 @@ int main() {
     check(*(const UINT*)mapped.pData == 7, "state restore preserves append counter");
     R.ctx->Unmap(readback, 0); R.ctx->ClearState();
     readback->Release(); counter->Release(); uav->Release(); append->Release(); colourView->Release(); colour->Release();
+    checkShaderClasses();
     SafeRelease(R.ctx); SafeRelease(R.dev);
     puts("PASS: WARP resource lifetime, resize/replacement cleanup, OM UAV binding and append counter");
 }

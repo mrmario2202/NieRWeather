@@ -164,12 +164,34 @@ static Look FloodedCityStorm() {
     return l;
 }
 
-void AlertText(int zone, EventKind kind, const wchar_t** place, const wchar_t** body, AlertPhase phase) {
+void AlertText(int zone, EventKind kind, const wchar_t** place, const wchar_t** body, AlertPhase phase,
+               const Look* visibleLook, float groundWet, float snowCover) {
     static const wchar_t* kPlace[Zone_Count] = {L"UNKNOWN AREA", L"CITY RUINS", L"RESISTANCE CAMP", L"FACTORY",
                                                 L"AMUSEMENT PARK", L"PASCAL'S VILLAGE", L"DESERT ZONE", L"FOREST ZONE",
                                                 L"FLOODED CITY"};
     *place = (zone >= 0 && zone < Zone_Count) ? kPlace[zone] : kPlace[0];
     const bool overridden = zone > 0 && zone < Zone_Count && g_cfg.regional[zone].look != RegionalLook::Auto;
+    if (phase == AlertPhase::Status) {
+        const Look look = visibleLook ? *visibleLook : ZoneLook(zone, kind);
+        const wchar_t* current = L"Clear";
+        if (look.snow > .05f && look.rain > .05f) current = L"Rain and snow";
+        else if (look.snow > .01f && look.snow >= look.rain && look.snow >= look.sand) current = L"Snow";
+        else if (look.sand > .01f && look.sand >= look.rain) current = L"Sandstorm";
+        else if (look.rain > .01f) current = look.lightning > .01f ? L"Thunderstorm" :
+            look.audio == wxa::Weather::ForestDrizzle ? L"Mist and drizzle" :
+            look.audio == wxa::Weather::NightDrizzle ? L"Drizzle" : L"Rain";
+        else if (kind != EventKind::None) {
+            if (look.audio == wxa::Weather::Dust) current = L"Dust";
+            else if (look.fogSky > .01f || look.fogDensity > .0001f || look.clouds > .01f) current = L"Overcast";
+        }
+        const wchar_t* surface = snowCover > .01f ?
+            (groundWet > .01f ? L" Snow cover and wet ground remain." : L" Snow cover remains.") :
+            groundWet > .01f ? L" Wet ground remains." : L"";
+        static thread_local wchar_t status[160];
+        std::swprintf(status, 160, L"Current: %ls.%ls", current, surface);
+        *body = status;
+        return;
+    }
     if (phase == AlertPhase::Selected) {
         const wchar_t* selected = kind == EventKind::None ? L"Clear" : kind == EventKind::Snow ? L"Snow" :
                                   kind == EventKind::Storm ? L"Storm" : L"Rain";

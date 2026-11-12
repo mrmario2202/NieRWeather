@@ -4,7 +4,7 @@
 // <xmmintrin.h> for the FTZ/DAZ flags). Drop both files into the plugin unchanged.
 //
 // Threading contract
-//   * Control methods (setWeather, setFadeSeconds, setDuck, setMasterGain, setMuffle, triggerThunder)
+//   * Control methods (setWeather, setFadeSeconds, setDuck, setMasterGain, setMuffle, setShelterDetailGain, triggerThunder)
 //     are lock-free and wait-free; call them from any thread at any time. They only store atomics.
 //   * render() must be called from ONE thread at a time (the audio thread / XAudio2 callback). It never
 //     allocates, locks, waits or does I/O and only touches memory owned by the WeatherSynth object.
@@ -62,6 +62,8 @@ public:
     // Occlusion: 0 = open air, 1 = muffled (-8 dB, LP ~700 Hz).
     // During rain, blends in nearby roof taps and eaves drips after the distant-weather LP.
     void setMuffle(float amount, float seconds = 1.0f);
+    // Nearby roof taps/eaves only: 0..2, default 1. Smoothed (~80 ms), independent of distant weather.
+    void setShelterDetailGain(float linear);
     // Thunder roll now (debug / scripted). distance01: 0 = close crack, 1 = very distant rumble.
     // Ignored while both thunder voices are busy (never cuts a roll short).
     // pan: -1 = left .. +1 = right (where the strike is); NaN = random
@@ -69,6 +71,9 @@ public:
 
     // ---------------------------------------------------------------- audio thread
     void render(float* interleavedStereo, uint32_t frames);
+    // Audio thread only. Drop expired impacts/thunder after an output outage; preserve weather,
+    // morph, RNG, filters and control targets. Requests published later remain eligible.
+    void discardTransientEvents();
 
     // ---------------------------------------------------------------- setup (not concurrently with render)
     void setSampleRate(float sampleRate);
@@ -177,7 +182,7 @@ private:
     std::atomic<uint64_t> cmd_;        // [63:40] serial, [39:32] weather, [31:16] intensity q16, [15:0] fade 0.1 s
     std::atomic<uint32_t> serial_;
     std::atomic<float> fadeSec_;
-    std::atomic<float> duckTarget_, duckTau_, master_, muffleTarget_, muffleTau_;
+    std::atomic<float> duckTarget_, duckTau_, master_, muffleTarget_, muffleTau_, shelterDetailTarget_;
     std::atomic<uint32_t> thunderReq_;
     std::atomic<float> thunderDist_;
     std::atomic<float> thunderPan_;
@@ -186,6 +191,7 @@ private:
     // smoothing / output stage
     double duck_; // float stalls before full mute at ordinary/slow smoothing time constants
     float gain_, muffle_, lim_;
+    double shelterDetail_; // persistent precision permits exact zero/default after smooth live changes
     Svf mufL_, mufR_;
     float dcxL_, dcyL_, dcxR_, dcyR_;
 

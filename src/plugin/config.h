@@ -18,6 +18,7 @@ struct Config {
     bool enabled = true;
     bool persistWeather = true;  // separate mod checkpoint; never writes game saves
     float volume = 0.8f;          // 0..2
+    float shelterDetailVolume = 1.f; // 0..2, nearby roof taps/eaves only; distant weather remains
     DrawMode drawMode = DrawMode::Auto;
     bool hotkeys = true;          // F9 cycle forced weather, F10 clear, F11 debug view
     int debugView = 0;            // 0 off, 1 depth, 2 openness/zone tint
@@ -65,8 +66,8 @@ struct Config {
 };
 
 extern Config g_cfg;
-void LoadConfig();
-bool ReloadConfigIfChanged();   // re-reads NieRWeather.ini if it was saved since the last check
+void LoadConfig(); // stable readable load; busy/unreadable files retain the current settings
+bool ReloadConfigIfChanged(); // changed timestamp/size must survive two polls; busy saves are retried
 void WriteDefaultConfigIfMissing();
 
 }  // namespace nw

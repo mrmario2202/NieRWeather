@@ -31,6 +31,89 @@ static void Load(const std::string& ini) {
     WritePrivateProfileStringW(nullptr, nullptr, nullptr, IniPath().c_str());
     nw::LoadConfig();
 }
+static FILETIME Stamp(unsigned step) {
+    const ULONGLONG value = 132000000000000000ull + (ULONGLONG)step * 10000000ull;
+    return {(DWORD)value, (DWORD)(value >> 32)};
+}
+static void WriteAt(const std::wstring& path, const std::string& ini, unsigned step) {
+    HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS,
+                              FILE_ATTRIBUTE_NORMAL, nullptr);
+    Check(file != INVALID_HANDLE_VALUE, "open controlled INI write");
+    DWORD written = 0;
+    const FILETIME time = Stamp(step);
+    const bool ok = WriteFile(file, ini.data(), (DWORD)ini.size(), &written, nullptr) && written == ini.size() &&
+                    FlushFileBuffers(file) && SetFileTime(file, nullptr, nullptr, &time);
+    CloseHandle(file);
+    Check(ok, "write controlled INI timestamp");
+}
+static void ReloadChecks() {
+    using nw::g_cfg;
+    // No call to ReloadConfigIfChanged before this test: the startup load must establish its own baseline.
+    WriteAt(IniPath(), "[General]\nVolume=1.25\nHotkeys=0\n", 1);
+    nw::LoadConfig();
+    Check(g_cfg.volume == 1.25f && !g_cfg.hotkeys, "startup config loaded");
+    WriteAt(IniPath(), "[General]\nVolume=0.25\n", 2);
+    Check(!nw::ReloadConfigIfChanged() && g_cfg.volume == 1.25f, "first changed observation debounced");
+    Check(nw::ReloadConfigIfChanged() && g_cfg.volume == .25f && g_cfg.hotkeys,
+          "edit before first poll is applied rather than marked already loaded");
+    Check(!nw::ReloadConfigIfChanged(), "unchanged config applies only once");
+
+    HANDLE writer = CreateFileW(IniPath().c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS,
+                                FILE_ATTRIBUTE_NORMAL, nullptr);
+    Check(writer != INVALID_HANDLE_VALUE, "hold editor write handle");
+    const std::string partial = "[General]\n";
+    DWORD written = 0; FILETIME time = Stamp(3);
+    Check(WriteFile(writer, partial.data(), (DWORD)partial.size(), &written, nullptr) &&
+          written == partial.size() && FlushFileBuffers(writer) && SetFileTime(writer, nullptr, nullptr, &time),
+          "publish partial save while writer remains open");
+    for (int i=0; i<3; ++i)
+        Check(!nw::ReloadConfigIfChanged() && g_cfg.volume == .25f, "busy partial save retains last good config");
+    nw::LoadConfig();
+    Check(g_cfg.volume == .25f, "explicit load also retains settings while file is busy");
+    const std::string complete = "[General]\nVolume=0.75\nHotkeys=0\n";
+    Check(SetFilePointer(writer, 0, nullptr, FILE_BEGIN) != INVALID_SET_FILE_POINTER && SetEndOfFile(writer),
+          "replace editor partial contents");
+    time = Stamp(4);
+    Check(WriteFile(writer, complete.data(), (DWORD)complete.size(), &written, nullptr) &&
+          written == complete.size() && FlushFileBuffers(writer) && SetFileTime(writer, nullptr, nullptr, &time),
+          "finish complete editor save");
+    CloseHandle(writer);
+    Check(!nw::ReloadConfigIfChanged(), "completed save observes debounce");
+    Check(nw::ReloadConfigIfChanged() && g_cfg.volume == .75f && !g_cfg.hotkeys,
+          "busy file retried successfully after editor closes");
+    Check(!nw::ReloadConfigIfChanged(), "retried save applies only once");
+
+    const std::wstring replacement = IniPath() + L".replacement";
+    WriteAt(replacement, "[General]\nVolume=1.5\nHotkeys=1\n", 5);
+    Check(MoveFileExW(replacement.c_str(), IniPath().c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH),
+          "atomic editor replacement");
+    // Deliberately omit the old fixture's profile-cache flush: production must refresh it itself.
+    Check(!nw::ReloadConfigIfChanged(), "atomic replacement debounced");
+    Check(nw::ReloadConfigIfChanged() && g_cfg.volume == 1.5f && g_cfg.hotkeys,
+          "atomic replacement loads without external cache flushing");
+    Check(!nw::ReloadConfigIfChanged(), "atomic replacement applies only once");
+    WriteAt(IniPath(), "[General]\nVolume=1.0\n; changed length, preserved timestamp\n", 5);
+    Check(!nw::ReloadConfigIfChanged(), "size-only change debounced");
+    Check(nw::ReloadConfigIfChanged() && g_cfg.volume == 1.f, "file size participates in change signature");
+
+    WriteAt(IniPath(), "", 6);
+    Check(!nw::ReloadConfigIfChanged(), "empty file debounced");
+    Check(nw::ReloadConfigIfChanged() && g_cfg.volume == .8f && g_cfg.hotkeys,
+          "deliberate stable empty INI retains defaults semantics");
+    WriteAt(IniPath(), "[General]\nHotkeys=0\n", 7);
+    Check(!nw::ReloadConfigIfChanged() && nw::ReloadConfigIfChanged() && !g_cfg.hotkeys && g_cfg.volume == .8f,
+          "deliberate sparse INI retains missing-key defaults");
+    WriteAt(IniPath(), "[General]\nVolume=1.25\n", 8);
+    Check(!nw::ReloadConfigIfChanged(), "first candidate observation");
+    WriteAt(IniPath(), "[General]\nVolume=1.75\n", 9);
+    Check(!nw::ReloadConfigIfChanged() && g_cfg.volume == .8f, "changing candidate restarts debounce");
+    Check(nw::ReloadConfigIfChanged() && g_cfg.volume == 1.75f, "only stable newest candidate applies");
+    Check(DeleteFileW(IniPath().c_str()), "remove INI during atomic-save gap");
+    Check(!nw::ReloadConfigIfChanged() && g_cfg.volume == 1.75f, "missing-file gap retains current config");
+    WriteAt(IniPath(), "[General]\nVolume=0.5\n", 10);
+    Check(!nw::ReloadConfigIfChanged() && nw::ReloadConfigIfChanged() && g_cfg.volume == .5f,
+          "recreated INI applies after a fresh debounce");
+}
 struct CommaDecimal : std::numpunct<char> {
     char do_decimal_point() const override { return ','; }
 };
@@ -117,16 +200,29 @@ static void Run() {
           g_cfg.announcementX == 1.f && g_cfg.announcementY == 0.f &&
           g_cfg.announcementDuration == 20.f, "exact upper endpoints");
 
+    Load("");
+    Check(g_cfg.shelterDetailVolume==1.f,"shelter detail defaults preserve existing mix");
+    for(const char* value : {"", " ; missing", "garbage", "0.5junk", "nan", "inf", "1e999", "1,5"}) {
+        Load(std::string("[General]\nShelterDetailVolume=")+value+"\n");
+        Check(g_cfg.shelterDetailVolume==1.f,"invalid shelter detail uses bounded finite default");
+    }
+    Load("[General]\nShelterDetailVolume=-3\n");
+    Check(g_cfg.shelterDetailVolume==0.f,"shelter detail lower bound");
+    Load("[General]\nShelterDetailVolume=3\n");
+    Check(g_cfg.shelterDetailVolume==2.f,"shelter detail upper bound");
+    Load("[General]\nShelterDetailVolume=0.25 ; quiet cover\n");
+    Check(g_cfg.shelterDetailVolume==.25f,"shelter detail decimal and inline comment");
+
     // Always exercise a comma C++ locale; also try installed comma C locales.
     const std::locale original = std::locale();
     std::locale::global(std::locale(original, new CommaDecimal));
-    Load("[General]\nVolume=1.25\nFootstepVolume=1,25\n");
-    Check(g_cfg.volume == 1.25f && g_cfg.footstepVolume == 1.f, "C++ locale independent decimals");
+    Load("[General]\nVolume=1.25\nFootstepVolume=1,25\nShelterDetailVolume=0.5\n");
+    Check(g_cfg.volume == 1.25f && g_cfg.footstepVolume == 1.f && g_cfg.shelterDetailVolume == .5f, "C++ locale independent decimals");
     std::locale::global(original);
     const std::string oldC = std::setlocale(LC_NUMERIC, nullptr);
     for (const char* name : {"German_Germany.1252", "de-DE", "French_France.1252"}) {
         if (!std::setlocale(LC_NUMERIC, name)) continue;
-        Load("[General]\nVolume=1.25\nFootstepVolume=1,25\n");
+        Load("[General]\nVolume=1.25\nFootstepVolume=1,25\nShelterDetailVolume=0.5\n");
         Check(g_cfg.volume == 1.25f && g_cfg.footstepVolume == 1.f, "C locale independent decimals");
     }
     std::setlocale(LC_NUMERIC, oldC.c_str());
@@ -175,6 +271,7 @@ static void Run() {
           "lifecycle switches and minimum cooldown");
     Load("[General]\nAnnouncementCooldownSeconds=99999\n");
     Check(g_cfg.announcementCooldownSeconds==3600,"maximum lifecycle cooldown bounded");
+    ReloadChecks();
 }
 
 int main() {

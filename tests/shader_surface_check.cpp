@@ -8,9 +8,9 @@ struct Pixel { float r, g, b, a; };
 static void check(bool ok, const char* what) {
     if (!ok) { fprintf(stderr, "FAIL: %s\n", what); exit(1); }
 }
-static ID3D11Texture2D* texture(DXGI_FORMAT format, UINT bind, const void* data, UINT pitch) {
+static ID3D11Texture2D* texture(DXGI_FORMAT format, UINT bind, const void* data, UINT pitch, UINT size = N) {
     D3D11_TEXTURE2D_DESC d = {};
-    d.Width = d.Height = N; d.MipLevels = d.ArraySize = d.SampleDesc.Count = 1;
+    d.Width = d.Height = size; d.MipLevels = d.ArraySize = d.SampleDesc.Count = 1;
     d.Format = format; d.Usage = D3D11_USAGE_DEFAULT; d.BindFlags = bind;
     D3D11_SUBRESOURCE_DATA s = {}; s.pSysMem = data; s.SysMemPitch = pitch;
     ID3D11Texture2D* t = nullptr;
@@ -238,6 +238,62 @@ int main() {
     probeFallback(Pixel{.5f,.375f,.3125f,1});
     printf("PASS: WARP reflection memory; seen=%u hidden=%u; confidence, colour, sky-only and near rejection\n",seen,unseen);
     puts("PASS: actual RGBA16F cache decay, 20-second half-life and stable colour");
+    // Actual atmosphere composition with a 128px output and independent 128/64px depth.
+    // Both depths describe the same analytical y=0 plane (no roof). The old 1-output-pixel
+    // stencil selects a repeated texel at half resolution, losing the floor's upward normal.
+    f.windOff[1]=0; f.windOff[3]=1;
+    f.wet[0]=1; f.wet[1]=f.wet[2]=0;
+    f.snow[0]=f.snow[1]=0;
+    R.ctx->OMSetBlendState(R.blendOff,nullptr,~0u);
+    R.ctx->PSSetShader(R.psAtmos,nullptr,0);
+    auto floorDepth=[](UINT size) {
+        std::vector<float> values(size*size,0);
+        for(UINT y=0;y<size;++y) for(UINT x=0;x<size;++x) {
+            const float ry=(1-2*(y+.5f)/size)/1.2f;
+            if(ry<0) values[y*size+x]=(-2/ry)/10000;
+        }
+        return values;
+    };
+    ID3D11Texture2D* floorTex[2]={}; ID3D11ShaderResourceView* floorSRV[2]={};
+    for(int k=0;k<2;++k) {
+        UINT size=N/(k+1); auto values=floorDepth(size);
+        floorTex[k]=texture(DXGI_FORMAT_R32_FLOAT,D3D11_BIND_SHADER_RESOURCE,values.data(),size*sizeof(float),size);
+        check(SUCCEEDED(R.dev->CreateShaderResourceView(floorTex[k],nullptr,&floorSRV[k])),"scaled floor depth SRV");
+    }
+    for(int surface=0;surface<2;++surface) {
+        f.snow[0]=surface ? 1.f : 0.f; f.wet[0]=surface ? 0.f : 1.f;
+        std::vector<Pixel> output[2];
+        for(int k=0;k<2;++k) {
+            const float size=float(N/(k+1));
+            f.depthSize[0]=f.depthSize[1]=size; f.depthSize[2]=f.depthSize[3]=1.f/size;
+            ID3D11ShaderResourceView* scaledSRV[3]={srv[0],floorSRV[k],srv[2]};
+            R.ctx->PSSetShaderResources(0,3,scaledSRV);
+            upload(); R.ctx->OMSetRenderTargets(1,&rtv,nullptr); R.ctx->Draw(3,0);
+            output[k]=read(target);
+            for(auto p:output[k]) check(std::isfinite(p.r)&&std::isfinite(p.g)&&std::isfinite(p.b)&&std::isfinite(p.a),
+                "scaled surface output finite including image/depth boundaries");
+        }
+        double difference=0, signal=0; unsigned count=0;
+        // Independent interior mask: floor well below the horizon, distant from image edges.
+        for(UINT y=90;y<116;++y) for(UINT x=20;x<108;++x) {
+            const Pixel& a=output[0][y*N+x]; const Pixel& b=output[1][y*N+x];
+            difference+=(fabsf(a.r-b.r)+fabsf(a.g-b.g)+fabsf(a.b-b.b))/3;
+            signal+=(fabsf(a.r-.5f)+fabsf(a.g-.5f)+fabsf(a.b-.5f))/3; ++count;
+        }
+        check(signal/count>.015,"full-resolution fixture visibly exercises wet/snow surface");
+        printf("scaled %s surface mean RGB difference %.6f (reference signal %.6f)\n",
+            surface ? "snow" : "wet",difference/count,signal/count);
+        check(difference/count<(surface ? .025 : .005),"half-depth interior wet/snow agrees with full-depth floor reference");
+        // Floor touches left/right/bottom boundaries: check one-sided normals preserve the effect there.
+        for(UINT x: {0u,N-1}) {
+            const Pixel& edge=output[1][(N-2)*N+x];
+            check(fabsf(edge.r-.5f)+fabsf(edge.g-.5f)+fabsf(edge.b-.5f)>.02f,
+                "scaled-depth boundary retains finite visible surface effect");
+        }
+    }
+    ID3D11ShaderResourceView* noInputs[3]={}; R.ctx->PSSetShaderResources(0,3,noInputs);
+    for(int k=0;k<2;++k){floorSRV[k]->Release();floorTex[k]->Release();}
+    puts("PASS: full/half-depth wet and snow composition, finite borders and bounded interior differences");
     probePS->Release(); memorySRV->Release(); memory->Release();
     R.ctx->ClearState(); R.ctx->Flush();
     for (int i=0;i<3;++i) { srv[i]->Release(); inputs[i]->Release(); }
