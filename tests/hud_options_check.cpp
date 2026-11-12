@@ -3,6 +3,36 @@
 #include <stdexcept>
 namespace nw { Config g_cfg; void Log(const char*, ...) {} }
 static void Check(bool ok, const char* why) { if (!ok) throw std::runtime_error(why); }
+// Save actual GPU texture pixels and count dark body glyphs below the first line.
+static UINT SavePanel(ID3D11Device* dev, ID3D11DeviceContext* ctx, const wchar_t* name, UINT below) {
+    using namespace nw;
+    D3D11_TEXTURE2D_DESC desc={}; H.tex->GetDesc(&desc);
+    desc.Usage=D3D11_USAGE_STAGING; desc.BindFlags=0; desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+    ID3D11Texture2D* read=nullptr;
+    Check(SUCCEEDED(dev->CreateTexture2D(&desc,nullptr,&read)), "capture panel texture");
+    ctx->CopyResource(read,H.tex);
+    D3D11_MAPPED_SUBRESOURCE mapped={};
+    HRESULT hr=ctx->Map(read,0,D3D11_MAP_READ,0,&mapped);
+    if(FAILED(hr)){read->Release(); Check(false,"read rendered card pixels");}
+    wchar_t exe[MAX_PATH]; GetModuleFileNameW(nullptr,exe,MAX_PATH);
+    std::wstring path(exe); path=path.substr(0,path.find_last_of(L"\\/")+1)+name;
+    FILE* f=_wfopen(path.c_str(),L"wb");
+    if(!f){ctx->Unmap(read,0);read->Release();Check(false,"write card evidence");}
+    BITMAPFILEHEADER fh={}; BITMAPINFOHEADER ih={};
+    fh.bfType=0x4d42; fh.bfOffBits=sizeof(fh)+sizeof(ih); fh.bfSize=fh.bfOffBits+desc.Width*desc.Height*4;
+    ih.biSize=sizeof(ih);ih.biWidth=desc.Width;ih.biHeight=-(LONG)desc.Height;
+    ih.biPlanes=1;ih.biBitCount=32;ih.biCompression=BI_RGB;
+    bool ok=fwrite(&fh,sizeof(fh),1,f)==1 && fwrite(&ih,sizeof(ih),1,f)==1;
+    UINT ink=0;
+    for(UINT y=0;y<desc.Height;++y){
+        const auto* row=(const unsigned char*)mapped.pData+y*mapped.RowPitch;
+        ok=ok && fwrite(row,desc.Width*4,1,f)==1;
+        if(y>=below && y+16<desc.Height) for(UINT x=26;x+12<desc.Width;++x)
+            if(row[x*4]<65 && row[x*4+1]<65 && row[x*4+2]<65) ++ink;
+    }
+    ok=fclose(f)==0 && ok; ctx->Unmap(read,0);read->Release();
+    Check(ok,"save complete card evidence");return ink;
+}
 static void Run(ID3D11Device* dev, ID3D11DeviceContext* ctx) {
     using namespace nw;
     D3D11_TEXTURE2D_DESC td = {};
@@ -54,8 +84,23 @@ static void Run(ID3D11Device* dev, ID3D11DeviceContext* ctx) {
     const bool corner = fabsf(rect[2] - 1.f) < .00001f && fabsf(rect[3] + 1.f) < .00001f;
     ctx->Unmap(read, 0); read->Release();
     Check(fits && corner, "panel clamped inside lower-right screen corner");
+    // A narrow card must retain long message text on multiple rendered lines.
+    g_cfg.announcementScale=1.f;
+    HudShow(L"DESERT ZONE",L"Snowfall has ended. Snow cover may remain.");
+    HudDraw(dev,ctx,400,720,0,false);
+    Check(H.ph>67 && H.ph<=147 && H.pw<=240,"narrow alert grows within bounded screen budget");
+    Check(SavePanel(dev,ctx,L"hud_wrapped.bmp",51)>10,"second body line contains actual rendered glyphs");
+    HudShow(L"DESERT ZONE",L"Selected: Clear.");
+    HudDraw(dev,ctx,640,720,0,false);
+    Check(H.ph==67,"short replacement shrinks back to compact card");
+    SavePanel(dev,ctx,L"hud_compact.bmp",51);
+    g_cfg.announcementScale=1.5f;
+    HudShow(L"FLOODED CITY",L"Thunderstorm approaching. Lightning activity confirmed.");
+    HudDraw(dev,ctx,640,720,0,false);
+    Check(H.ph>100 && H.ph<=220 && H.pw<=576,"large-font long alert wraps instead of truncating");
+    Check(SavePanel(dev,ctx,L"hud_large_wrapped.bmp",75)>10,"large-font second line rendered");
     g_cfg.announcementDuration = 1.f;
-    HudDraw(dev, ctx, 640, 720, 1.61f, false);
+    HudDraw(dev, ctx, 640, 720, 1.96f, false);
     Check(!HudActive(), "live shorter duration expires existing alert");
     g_cfg.announcementDuration = 20.f; g_cfg.announcementVolume = 0;
     HudShow(L"CITY RUINS", L"Thunderstorm approaching.");

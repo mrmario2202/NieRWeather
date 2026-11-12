@@ -111,11 +111,11 @@ static bool MakePanel(ID3D11Device* dev, UINT screenW, UINT screenH) {
     // The card uses a scaled 60% width budget capped to the actual screen; text is measured in that same
     // ClearType DC (a plain memory DC measures narrower glyphs), then only the used width goes into the texture.
     const int maxW = (int)fminf((float)screenW, screenW * 0.6f * g_cfg.announcementScale);
-    const int ph = (int)fminf((float)screenH, (float)S(100));
-    if (maxW < 64 || ph < 16) return false;
+    const int maxH = (int)fminf((float)screenH, (float)S(220));
+    if (maxW < 64 || maxH < 16) return false;
     BITMAPINFO bi = {};
     bi.bmiHeader.biSize = sizeof(bi.bmiHeader);
-    bi.bmiHeader.biWidth = maxW; bi.bmiHeader.biHeight = -ph;   // top-down
+    bi.bmiHeader.biWidth = maxW; bi.bmiHeader.biHeight = -maxH;   // top-down
     bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32; bi.bmiHeader.biCompression = BI_RGB;
     void* bits = nullptr;
     HDC dc = CreateCompatibleDC(nullptr);
@@ -128,16 +128,28 @@ static bool MakePanel(ID3D11Device* dev, UINT screenW, UINT screenH) {
                              CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
     HGDIOBJ oldFont = SelectObject(dc, head);
     std::wstring header = L"WEATHER ALERT   /   " + H.place;
-    SetTextCharacterExtra(dc, S(3));
+    int headerSpacing = S(3);
+    SetTextCharacterExtra(dc, headerSpacing);
     SIZE hs = {}, bs = {};
     GetTextExtentPoint32W(dc, header.c_str(), (int)header.size(), &hs);
+    if (hs.cx + S(56) > maxW) {
+        // Keep the region name readable before resorting to header ellipsis.
+        headerSpacing = 0;
+        SetTextCharacterExtra(dc, headerSpacing);
+        GetTextExtentPoint32W(dc, header.c_str(), (int)header.size(), &hs);
+    }
     SelectObject(dc, body);
-    SetTextCharacterExtra(dc, S(1));
+    SetTextCharacterExtra(dc, 0);
     GetTextExtentPoint32W(dc, H.body.c_str(), (int)H.body.size(), &bs);
     int textW = (int)hs.cx + S(18) > (int)bs.cx ? (int)hs.cx + S(18) : (int)bs.cx;   // header starts after the marker
     int pw = textW + S(26) + S(28);                                                  // left inset + right margin
     if (pw < S(480)) pw = S(480);
     if (pw > maxW) pw = maxW;
+    // Measure with the same font, spacing and width used to draw; tall cards are bounded.
+    RECT measure = {0, 0, (LONG)fmaxf(1.f, (float)(pw - S(38))), 0};
+    DrawTextW(dc, H.body.c_str(), -1, &measure, DT_LEFT | DT_WORDBREAK | DT_NOPREFIX | DT_CALCRECT);
+    const int bodyHeight = measure.bottom - measure.top;
+    const int ph = (int)fminf((float)maxH, fmaxf((float)S(100), (float)(S(60) + bodyHeight)));
     H.pw = (UINT)pw; H.ph = (UINT)ph;
 
     auto fill = [&](int x0, int y0, int x1, int y1, COLORREF c) {
@@ -157,14 +169,15 @@ static bool MakePanel(ID3D11Device* dev, UINT screenW, UINT screenH) {
     SetBkMode(dc, TRANSPARENT);
     SelectObject(dc, head);
     SetTextColor(dc, ink);
-    SetTextCharacterExtra(dc, S(3));
+    SetTextCharacterExtra(dc, headerSpacing);
     RECT hr = {S(44), S(10), pw - S(12), S(36)};
     DrawTextW(dc, header.c_str(), -1, &hr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
     SelectObject(dc, body);
     SetTextColor(dc, text);
-    SetTextCharacterExtra(dc, S(1));
+    SetTextCharacterExtra(dc, 0);
     RECT br = {S(26), S(44), pw - S(12), ph - S(16)};
-    DrawTextW(dc, H.body.c_str(), -1, &br, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+    br.top += (LONG)fmaxf(0.f, (float)(br.bottom - br.top - bodyHeight) * .5f);
+    DrawTextW(dc, H.body.c_str(), -1, &br, DT_LEFT | DT_WORDBREAK | DT_NOPREFIX | DT_END_ELLIPSIS);
     GdiFlush();
     // GDI leaves alpha at 0: make the card opaque (the shader applies the panel's opacity)
     uint32_t* px = (uint32_t*)bits;

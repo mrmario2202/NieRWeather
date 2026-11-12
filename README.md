@@ -3,7 +3,7 @@
 Occasional, zone-specific weather for NieR:Automata (Steam, 2026 build 25901062), with procedural ambient sound.
 Purely visual: no gameplay changes.
 
-Version 0.5.1 adds explicit F9 selection feedback, including Clear. Version 0.5 added regional weather settings and optional easing/cleared announcements. You can choose unusual
+Version 0.5.2 improves announcement readability on narrow screens and at larger text scales. F9 selection feedback, including Clear, is retained. Version 0.5 added regional weather settings and optional easing/cleared announcements. You can choose unusual
 climates, including snow in the Desert. Existing installations keep their original climates and start-only alerts
 until these options are enabled. Quality presets, weather persistence and customizable announcements are retained.
 
@@ -167,6 +167,8 @@ Hotkeys (`Hotkeys=1`; ignored while Alt, Ctrl or Shift is held, so overlay short
 F9 shows a HUD card for every selection: `Selected: Rain`, `Storm`, `Snow`, or `Clear`.
 Rapid changes replace the previous card without waiting for the natural-event cooldown. If the region uses a
 different palette, the card also names the local weather (for example `Selected: Snow (local: Sandstorm)`).
+Long announcement bodies wrap and the card grows vertically within a bounded height. Short messages shrink
+back to the compact card, and narrow headers reduce letter spacing to keep the region name readable.
 F10 also confirms Clear. These cards use your existing announcement size/position/duration/ring settings;
 `Announcements=0` disables them. Menu/story protection remains, and screenshot freeze mode hides them.
 
@@ -228,7 +230,7 @@ Third-party: MinHook (BSD-2), see `src/third_party/minhook/LICENSE.txt`.
 `tools/install.ps1` rebuilds and installs only while the game is closed, keeps a rollback DLL/settings copy, preserves
 the existing INI and verifies its hash. The installation receipt is `build/install-receipt.json`.
 `tools/check.ps1 [-IncludeDevice]` runs one bounded validation pass and saves reports under `build/`.
-`tools/package.ps1` requires a clean committed checkout, rebuilds it and creates `dist/NieRWeather-0.5.1.zip` with
+`tools/package.ps1` requires a clean committed checkout, rebuilds it and creates `dist/NieRWeather-0.5.2.zip` with
 a source commit/DLL hash manifest. A passing validation fingerprint must match the current source/tests/tools;
 stale results are refused. Packages contain no personal settings, logs or saves.
 
