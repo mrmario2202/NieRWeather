@@ -17,8 +17,13 @@ $checks = @('check_config','check_weather','check_weather_persistence','check_ch
 if ($IncludeDevice) { $checks += 'check_audio_recovery' }
 foreach ($check in $checks) {
     $start = Get-Date
-    $output = & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "$check.ps1") 2>&1 | Out-String
-    $code = $LASTEXITCODE
+    try {
+        # Native stderr includes ordinary unittest progress, not just failures.
+        # Collect it and use the subprocess exit code instead of aborting the runner.
+        $ErrorActionPreference = 'Continue'
+        $output = & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "$check.ps1") 2>&1 | Out-String
+        $code = $LASTEXITCODE
+    } finally { $ErrorActionPreference = 'Stop' }
     $output | Set-Content -LiteralPath (Join-Path $out "$check.log") -Encoding UTF8
     $results += [pscustomobject]@{ check=$check; passed=($code -eq 0); seconds=[math]::Round(((Get-Date)-$start).TotalSeconds,2) }
     if ($code) { $failed = $true; Write-Output $output }

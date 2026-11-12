@@ -3,12 +3,9 @@
 Occasional, zone-specific weather for NieR:Automata (Steam, 2026 build 25901062), with procedural ambient sound.
 Purely visual: no gameplay changes.
 
-Development branch note: `feature/regional-weather-alerts` contains unbuilt `0.5.0-dev` source for regional
-scheduling, unusual weather palettes (including Desert snow) and optional lifecycle alerts. It is not installed
-or runtime-validated. See [the draft settings and validation plan](docs/REGIONAL-WEATHER-DRAFT.md) and
-[example INI](examples/RegionalWeather.ini). The released/installed version described below remains 0.4.1.
-
-Version 0.4 adds live graphics quality presets. Weather persistence and customizable announcements are retained.
+Version 0.5 adds regional weather settings and optional easing/cleared announcements. You can choose unusual
+climates, including snow in the Desert. Existing installations keep their original climates and start-only alerts
+until these options are enabled. Quality presets, weather persistence and customizable announcements are retained.
 
 | Zone | Weather | Sound |
 |---|---|---|
@@ -54,6 +51,37 @@ fog strength; `[General]` volume. Most changes apply a few seconds after saving 
 Both default to `1` and apply live; thunder is retained. `[Schedule] FirstCheckSooner=0` uses a full interval before
 the first weather roll instead of the usual shorter first wait. Invalid numbers use bounded defaults, with dot
 decimals accepted independently of the game's locale.
+
+Regional settings apply live. For example, merge this into your existing INI to allow Desert snow:
+
+```ini
+[Zones]
+Desert=1
+
+[Weather.Desert]
+Weather=Snow
+Chance=0.5
+MinDurationMinutes=5
+MaxDurationMinutes=10
+
+[General]
+LifecycleAnnouncements=1
+LifecycleAnnouncementSound=0
+AnnouncementCooldownSeconds=60
+```
+
+`Weather` accepts `Auto`, `Rain`, `Snow`, `Storm`, `Sandstorm`, `Drizzle` or `Mist` (case-insensitive).
+`Auto` retains the original climate. A fixed palette changes an active event's precipitation, atmosphere,
+surface targets and sound; it does not make weather permanent. Regional chance/duration values inherit
+`[Schedule]` when omitted. There is one shared event and schedule: entering another region does not start a
+separate clock or change an existing event's duration. `Chance=0` prevents new starts there; the `[Zones]`
+flag controls whether existing weather is visible. Cutscene, menu, loading and supported-world guards remain.
+See [regional settings](docs/REGIONAL-WEATHER-DRAFT.md) and [a mergeable example](examples/RegionalWeather.ini).
+
+`LifecycleAnnouncements=1` adds easing and cleared cards for natural events. Follow-up rings default to silent;
+`LifecycleAnnouncementSound=1` enables them. The cooldown defaults to 60 seconds (10-3600); short events may omit
+a follow-up. Hidden endings are discarded, and cleared cards mention lingering snow or wet ground. Defaults
+retain start-only alerts.
 
 Optional graphics controls apply live: `PuddleReflections=0` keeps inexpensive sky-colour reflections instead
 of tracing screen-space reflections; `SurfaceOcclusion=1` uses more precise visible-roof checks for wetness, puddles
@@ -173,6 +201,8 @@ Hotkeys (`Hotkeys=1`; ignored while Alt, Ctrl or Shift is held, so overlay short
   `tools/boot.ps1` starts the game and loads save slot 1 without any keyboard input; `tools/nwcmd.ps1` sends commands
   and prints the results; `tools/travel.ps1 "Desert: Camp"` fast travels through the access point menu (arrival
   positions in `tools/access_points.json`). The virtual controller only appears once a pad command has been used.
+  `tools/playtest_regional.ps1` runs a bounded natural Desert-snow lifecycle check, rain reload and disabled-zone
+  check, closes normally and restores the original INI/state in `finally`. It loads slot 1 without saving.
   `status` reports current weather, wetness/snow, depth/openness and audio recovery generation immediately.
   `audiofault` exercises recovery without resetting weather. Failed commands stop the batch immediately; the sender
   correlates each batch with unique markers. Screenshots use simple names and are acknowledged one frame at a time.
@@ -191,7 +221,7 @@ Third-party: MinHook (BSD-2), see `src/third_party/minhook/LICENSE.txt`.
 `tools/install.ps1` rebuilds and installs only while the game is closed, keeps a rollback DLL/settings copy, preserves
 the existing INI and verifies its hash. The installation receipt is `build/install-receipt.json`.
 `tools/check.ps1 [-IncludeDevice]` runs one bounded validation pass and saves reports under `build/`.
-`tools/package.ps1` requires a clean committed checkout, rebuilds it and creates `dist/NieRWeather-0.4.1.zip` with
+`tools/package.ps1` requires a clean committed checkout, rebuilds it and creates `dist/NieRWeather-0.5.0.zip` with
 a source commit/DLL hash manifest. A passing validation fingerprint must match the current source/tests/tools;
 stale results are refused. Packages contain no personal settings, logs or saves.
 
