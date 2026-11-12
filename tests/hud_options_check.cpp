@@ -59,7 +59,7 @@ static void Run(ID3D11Device* dev, ID3D11DeviceContext* ctx) {
         D3D11_MAPPED_SUBRESOURCE mp = {}; Check(SUCCEEDED(ctx->Map(st, 0, D3D11_MAP_READ, 0, &mp)), "map card output");
         // Mean over a flat paper area (right of the text, below the rule): the grid darkens individual pixels only.
         const UINT cx0 = (UINT)(g_cfg.announcementX * 1920), cy0 = (UINT)(g_cfg.announcementY * 1080);
-        const int rx0 = (int)H.pw - 200, rx1 = (int)H.pw - 30, ry0 = 46, ry1 = (int)H.ph - 18;
+        const int rx0 = (int)H.pw - 150, rx1 = (int)H.pw - 30, ry0 = 46, ry1 = (int)H.ph - 18;
         double sum[3] = {0, 0, 0}, colMean[200] = {}, rowMean[100] = {};
         for (int y = ry0; y < ry1; ++y)
             for (int x = rx0; x < rx1; ++x) {

@@ -140,6 +140,12 @@ static bool MakePanel(ID3D11Device* dev, UINT screenW, UINT screenH) {
                              CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
     HFONT body = CreateFontW(-S(23), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
                              CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
+    // Layout is measured with the ClearType fonts above (unchanged card sizes); the glyphs are drawn with greyscale
+    // smoothing, like the game's menu text: ClearType's subpixel rendering left orange/blue fringes on the card.
+    HFONT headDraw = CreateFontW(-S(15), 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                                 ANTIALIASED_QUALITY, DEFAULT_PITCH, L"Segoe UI");
+    HFONT bodyDraw = CreateFontW(-S(23), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                                 ANTIALIASED_QUALITY, DEFAULT_PITCH, L"Segoe UI");
     HGDIOBJ oldFont = SelectObject(dc, head);
     std::wstring header = L"WEATHER ALERT   /   " + H.place;
     int headerSpacing = S(3);
@@ -181,12 +187,12 @@ static bool MakePanel(ID3D11Device* dev, UINT screenW, UINT screenH) {
     for (int x = S(26); x < pw * 2 / 5; x += S(11))                            // dotted ornament
         fill(x, ph - S(12), x + S(4), ph - S(8), soft);
     SetBkMode(dc, TRANSPARENT);
-    SelectObject(dc, head);
+    SelectObject(dc, headDraw ? headDraw : head);
     SetTextColor(dc, ink);
     SetTextCharacterExtra(dc, headerSpacing);
     RECT hr = {S(44), S(10), pw - S(12), S(36)};
     DrawTextW(dc, header.c_str(), -1, &hr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
-    SelectObject(dc, body);
+    SelectObject(dc, bodyDraw ? bodyDraw : body);
     SetTextColor(dc, text);
     SetTextCharacterExtra(dc, 0);
     RECT br = {S(26), S(44), pw - S(12), ph - S(16)};
@@ -214,7 +220,7 @@ static bool MakePanel(ID3D11Device* dev, UINT screenW, UINT screenH) {
     bool ok = SUCCEEDED(dev->CreateTexture2D(&td, &init, &H.tex)) &&
               SUCCEEDED(dev->CreateShaderResourceView(H.tex, nullptr, &H.srv));
     SelectObject(dc, oldFont); SelectObject(dc, oldBmp);
-    DeleteObject(head); DeleteObject(body); DeleteObject(bmp); DeleteDC(dc);
+    DeleteObject(head); DeleteObject(body); if (headDraw) DeleteObject(headDraw); if (bodyDraw) DeleteObject(bodyDraw); DeleteObject(bmp); DeleteDC(dc);
     if (!ok) { Rel(H.srv); Rel(H.tex); }
     return ok;
 }

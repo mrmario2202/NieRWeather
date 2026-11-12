@@ -3,7 +3,7 @@
 Occasional, zone-specific weather for NieR:Automata (Steam, 2026 build 25901062), with procedural ambient sound.
 Purely visual: no gameplay changes.
 
-Version 0.7.6 adds the game menu's fine grid overlay to the weather card. Version 0.7.5 recolours the weather card to match the pause menu (neutral grey-beige, opaque, instead of yellowish). Version 0.7.4 hardens the test tooling (interruption-safe Special K/ReShade switching, exact restore after live checks, HDR-safe screenshots; no gameplay change). Version 0.7.3 makes the test automation (scripted boot and fast travel) work under Special K too (no gameplay change). Version 0.7.2 makes the mod work alongside **Special K** (see "Special K" below). Version 0.7.1 adds a one-command regression tour and devtools `key` commands (no gameplay change). Version 0.7 adds **layered snowfall** (big soft near flakes, shrinking mid flakes, fine far specks), an **Auto step
+Version 0.7.7 removes the colour fringes from the weather card's text (greyscale smoothing, like the menu). Version 0.7.6 adds the game menu's fine grid overlay to the weather card. Version 0.7.5 recolours the weather card to match the pause menu (neutral grey-beige, opaque, instead of yellowish). Version 0.7.4 hardens the test tooling (interruption-safe Special K/ReShade switching, exact restore after live checks, HDR-safe screenshots; no gameplay change). Version 0.7.3 makes the test automation (scripted boot and fast travel) work under Special K too (no gameplay change). Version 0.7.2 makes the mod work alongside **Special K** (see "Special K" below). Version 0.7.1 adds a one-command regression tour and devtools `key` commands (no gameplay change). Version 0.7 adds **layered snowfall** (big soft near flakes, shrinking mid flakes, fine far specks), an **Auto step
 at the end of the F9 cycle** that returns to the natural schedule with a card, an F8 zone-preview card, a status
 card that notes an active preview, and more reliable HUD cards under rapid changes and resizing. Version 0.6 added
 the silent **F6 current-weather card**, adjustable shelter-detail sound, and fixes for scaled-depth surfaces,
@@ -297,7 +297,7 @@ Third-party: MinHook (BSD-2), see `src/third_party/minhook/LICENSE.txt`.
 `tools/install.ps1` rebuilds and installs only while the game is closed, keeps a rollback DLL/settings copy, preserves
 the existing INI and verifies its hash. The installation receipt is `build/install-receipt.json`.
 `tools/check.ps1 [-IncludeDevice]` runs one bounded validation pass and saves reports under `build/`.
-`tools/package.ps1` requires a clean committed checkout, rebuilds it and creates `dist/NieRWeather-0.7.6.zip` with
+`tools/package.ps1` requires a clean committed checkout, rebuilds it and creates `dist/NieRWeather-0.7.7.zip` with
 a source commit/DLL hash manifest. A passing validation fingerprint must match the current source/tests/tools;
 stale results are refused. Packages contain no personal settings, logs or saves.
 
