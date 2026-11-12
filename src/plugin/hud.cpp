@@ -104,7 +104,7 @@ static bool CreatePipeline(ID3D11Device* dev) {
     return ok;
 }
 
-// The panel: warm beige card, dark accent bar on the left, a small-caps header with a square marker, a thin rule,
+// The panel: neutral grey-beige card (the pause menu's hue), dark accent bar on the left, a small-caps header with a square marker, a thin rule,
 // the message, and a row of small squares along the bottom edge. Drawn with GDI at the backbuffer's scale.
 static bool MakePanel(ID3D11Device* dev, UINT screenW, UINT screenH) {
     float s = screenH / 1080.f * g_cfg.announcementScale;
@@ -157,7 +157,7 @@ static bool MakePanel(ID3D11Device* dev, UINT screenW, UINT screenH) {
         RECT r = {x0, y0, x1, y1};
         HBRUSH br = CreateSolidBrush(c); FillRect(dc, &r, br); DeleteObject(br);
     };
-    const COLORREF paper = RGB(208, 202, 178), ink = RGB(72, 69, 60), soft = RGB(150, 145, 128), text = RGB(52, 50, 44);
+    const COLORREF paper = RGB(208, 208, 195), ink = RGB(117, 116, 106), soft = RGB(164, 164, 153), text = RGB(97, 95, 88);   // x0.64 gain = menu's on-screen colours
     int edge = s > 1.4f ? 2 : 1;
     fill(0, 0, pw, ph, paper);
     fill(0, 0, pw, edge, soft); fill(0, ph - edge, pw, ph, soft);              // hairline frame

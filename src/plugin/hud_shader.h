@@ -33,8 +33,9 @@ float4 PS_Hud(HudOut i) : SV_Target
     // The game draws its own UI panels well below the backbuffer's full range (measured live: the beige menu page
     // ~130/255 luminance where the unscaled card was ~195). The card is drawn straight into the finished backbuffer
     // (no tonemap or bloom after it), so match the native level with one gain on the final colour.
+    // Opaque like the menu page: any alpha below 1 would let the scene tint the card.
     c *= 0.64;
-    return float4(c, i.anim.x * 0.94);
+    return float4(c, i.anim.x);
 }
 )HLSL";
 

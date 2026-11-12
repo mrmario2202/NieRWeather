@@ -28,7 +28,7 @@ static UINT SavePanel(ID3D11Device* dev, ID3D11DeviceContext* ctx, const wchar_t
         const auto* row=(const unsigned char*)mapped.pData+y*mapped.RowPitch;
         ok=ok && fwrite(row,desc.Width*4,1,f)==1;
         if(y>=below && y+16<desc.Height) for(UINT x=26;x+12<desc.Width;++x)
-            if(row[x*4]<65 && row[x*4+1]<65 && row[x*4+2]<65) ++ink;
+            if(row[x*4]<108 && row[x*4+1]<108 && row[x*4+2]<108) ++ink;
     }
     ok=fclose(f)==0 && ok; ctx->Unmap(read,0);read->Release();
     Check(ok,"save complete card evidence");return ink;
@@ -59,8 +59,11 @@ static void Run(ID3D11Device* dev, ID3D11DeviceContext* ctx) {
         D3D11_MAPPED_SUBRESOURCE mp = {}; Check(SUCCEEDED(ctx->Map(st, 0, D3D11_MAP_READ, 0, &mp)), "map card output");
         const UINT px0 = (UINT)(g_cfg.announcementX * 1920) + 20, py0 = (UINT)(g_cfg.announcementY * 1080) + H.ph - 12;
         const unsigned char* q = (const unsigned char*)mp.pData + py0 * mp.RowPitch + px0 * 4;
-        const double lum = 0.2126 * q[0] + 0.7152 * q[1] + 0.0722 * q[2];
+        const int cr = q[0], cg = q[1], cb = q[2];
+        const double lum = 0.2126 * cr + 0.7152 * cg + 0.0722 * cb;
         ctx->Unmap(st, 0); st->Release(); targetKeep->Release();
+        // Pause-menu page measured live on screen: about (133,133,125). Per-channel tolerance catches a yellow/tan tint.
+        Check(abs(cr - 133) <= 6 && abs(cg - 133) <= 6 && abs(cb - 125) <= 6, "card background colour matches the pause-menu page (no tint)");
         Check(lum > 95 && lum < 140, "card background luminance matches the game's native panel level (not full bright)");
     }
     Check(H.texW == 1920 && H.texH == 1080 && H.texScale == 1.f, "default cache");
