@@ -294,6 +294,7 @@ void WeatherSystem::UpdateDynamics(float dt) {
 }
 
 void WeatherSystem::StartEvent(EventKind kind, float durationSec) {
+    pendingSelection_ = false;
     pendingAnnounce_ = true;
     seenEvent_ = easingAnnounced_ = false; seenZone_ = Zone_None;
     clearedKind_ = EventKind::None; clearedWait_ = 0;
@@ -317,6 +318,8 @@ void WeatherSystem::ForceNext() {
     else if (kind_ == EventKind::Normal) { fadeSec_ = 4.f; StartEvent(EventKind::Storm, 30 * 60.f); }
     else if (kind_ == EventKind::Storm) { fadeSec_ = 4.f; StartEvent(EventKind::Snow, 30 * 60.f); }
     else ForceClear();
+    pendingAnnounce_ = false;
+    pendingSelection_ = true;
 }
 
 void WeatherSystem::Force(EventKind kind) {
@@ -333,13 +336,24 @@ void WeatherSystem::ForceClear() {
     kind_ = EventKind::None;
     eventLeft_ = 0;
     clearedKind_ = EventKind::None;
+    pendingAnnounce_ = false;
+    pendingSelection_ = true;
 }
 
 void WeatherSystem::UpdateAnnouncements(WeatherOutput& out, float dt, bool paused, bool suppressed) {
     const bool eligible = !paused && !suppressed && out.zone > Zone_None && !frozen_;
     if (eligible) alertCooldown_ = fmaxf(0.f, alertCooldown_ - dt);
+    // Manual selection feedback bypasses the natural-event cooldown, but still respects
+    // HUD disabling, pause/story protection and clean screenshot freeze mode.
+    if (!g_cfg.announcements || frozen_) pendingSelection_ = false;
+    if (pendingSelection_ && eligible) {
+        pendingSelection_ = false;
+        out.announce = true; out.announceZone = out.zone; out.announceKind = kind_;
+        out.announcePhase = AlertPhase::Selected;
+        alertCooldown_ = g_cfg.announcementCooldownSeconds;
+    }
     if (kind_ == EventKind::None) pendingAnnounce_ = false;
-    else if (pendingAnnounce_ && !paused && !suppressed) {
+    else if (pendingAnnounce_ && !out.announce && !paused && !suppressed) {
         pendingAnnounce_ = false;
         out.announce = true; out.announceZone = out.zone; out.announceKind = kind_;
         out.announcePhase = AlertPhase::Approaching;

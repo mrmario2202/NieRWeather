@@ -1,5 +1,6 @@
 ﻿#include "zones.h"
 #include <cstring>
+#include <cwchar>
 #include "config.h"
 #include <vector>
 
@@ -169,6 +170,23 @@ void AlertText(int zone, EventKind kind, const wchar_t** place, const wchar_t** 
                                                 L"FLOODED CITY"};
     *place = (zone >= 0 && zone < Zone_Count) ? kPlace[zone] : kPlace[0];
     const bool overridden = zone > 0 && zone < Zone_Count && g_cfg.regional[zone].look != RegionalLook::Auto;
+    if (phase == AlertPhase::Selected) {
+        const wchar_t* selected = kind == EventKind::None ? L"Clear" : kind == EventKind::Snow ? L"Snow" :
+                                  kind == EventKind::Storm ? L"Storm" : L"Rain";
+        const Look look = ZoneLook(zone, kind);
+        const wchar_t* local = look.snow > 0 ? L"Snow" : look.lightning > 0 ? L"Storm" :
+                               look.sand > 0 ? L"Sandstorm" : look.audio == wxa::Weather::Dust ? L"Dust" :
+                               look.audio == wxa::Weather::ForestDrizzle ? L"Mist/drizzle" :
+                               look.audio == wxa::Weather::NightDrizzle ? L"Drizzle" :
+                               look.rain > 0 ? L"Rain" : L"Clear";
+        // HudShow copies the message on the render thread before the next alert is formatted.
+        static thread_local wchar_t selection[128];
+        if (std::wcscmp(selected, local) == 0)
+            std::swprintf(selection, 128, L"Selected: %ls.", selected);
+        else std::swprintf(selection, 128, L"Selected: %ls (local: %ls).", selected, local);
+        *body = selection;
+        return;
+    }
     if (phase != AlertPhase::Approaching || overridden) {
         Look look = ZoneLook(zone, kind);
         const bool easing = phase == AlertPhase::Easing, cleared = phase == AlertPhase::Cleared;

@@ -86,6 +86,7 @@ private:
     bool testEvent_ = false;
     bool frozen_ = false;
     bool pendingAnnounce_ = false; // approaching alert deferred until the event is eligible
+    bool pendingSelection_ = false; // latest hotkey choice, including Clear; transient and coalesced
     bool seenEvent_ = false, easingAnnounced_ = false;
     int seenZone_ = Zone_None;
     EventKind clearedKind_ = EventKind::None;

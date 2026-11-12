@@ -1389,7 +1389,7 @@ static void FrameUpdate() {
         const wchar_t *place = nullptr, *body = nullptr;
         AlertText(R.wo.announceZone, R.wo.announceKind, &place, &body, R.wo.announcePhase);
         HudShow(place, body);
-        if (R.wo.announcePhase == AlertPhase::Approaching || g_cfg.lifecycleAnnouncementSound)
+        if (R.wo.announcePhase == AlertPhase::Approaching || R.wo.announcePhase == AlertPhase::Selected || g_cfg.lifecycleAnnouncementSound)
             AudioPlayAlert(g_cfg.volume * g_cfg.announcementVolume * R.gameSeGain);
         Log("announce: %s in %s phase=%d", EventKindName(R.wo.announceKind), ZoneName(R.wo.announceZone), (int)R.wo.announcePhase);
     }

@@ -49,7 +49,7 @@ struct Look {
 };
 
 enum class EventKind : int { None = 0, Normal = 1, Snow = 2, Storm = 3 }; // Auto snow/storm rolls are City-only; presets can override
-enum class AlertPhase { Approaching = 0, Easing, Cleared };
+enum class AlertPhase { Approaching = 0, Easing, Cleared, Selected };
 const char* EventKindName(EventKind k);
 // Weather alert wording: header like "WEATHER ALERT  /  CITY RUINS", body like "Thunderstorm approaching."
 void AlertText(int zone, EventKind kind, const wchar_t** place, const wchar_t** body, AlertPhase phase = AlertPhase::Approaching);

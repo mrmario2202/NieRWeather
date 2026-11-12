@@ -21,6 +21,10 @@ static void Run(ID3D11Device* dev, ID3D11DeviceContext* ctx) {
     HudDraw(dev, ctx, 1920, 1080, .35f, false);
     Check(H.srv && H.ph == 100 && H.pw >= 480 && H.pw <= 1152, "default panel geometry");
     Check(H.texW == 1920 && H.texH == 1080 && H.texScale == 1.f, "default cache");
+    // Rapid hotkey choices replace the active card and restart its hold rather than queueing old modes.
+    HudShow(L"CITY RUINS", L"Selected: Clear.");
+    Check(H.t == 0 && H.pending && H.body == L"Selected: Clear.", "latest selection replaces active HUD message");
+    HudDraw(dev, ctx, 1920, 1080, .35f, false);
     const UINT defaultW = H.pw;
     HudDraw(dev, ctx, 1920, 1080, 50.f, true);
     Check(HudActive() && H.t == .35f, "hidden timer pauses");

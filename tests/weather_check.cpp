@@ -148,5 +148,46 @@ int main() {
     WeatherSystem startOnly; startOnly.Init(); int follows=0;
     for(int i=0;i<1350;++i) {auto v=startOnly.Update(gs,.1f,1); if(v.announce && v.announcePhase!=AlertPhase::Approaching)++follows;}
     check(follows==0,"default/start-only mode never emits lifecycle panels");
+    // F9 reports every selected mode immediately, even while a previous card/cooldown is active.
+    g_cfg=Config{}; g_cfg.chance=0; g_cfg.lifecycleAnnouncements=false;
+    WeatherSystem keys; keys.Init();
+    const EventKind choices[]={EventKind::Normal,EventKind::Storm,EventKind::Snow,EventKind::None};
+    const wchar_t* labels[]={L"Selected: Rain.",L"Selected: Storm.",L"Selected: Snow.",L"Selected: Clear."};
+    for(int i=0;i<4;++i) {
+        keys.ForceNext(); auto v=keys.Update(gs,.1f,1);
+        check(v.announce && v.announcePhase==AlertPhase::Selected && v.announceKind==choices[i],
+              "F9 emits selection feedback for all four modes without lifecycle opt-in/cooldown");
+        AlertText(v.announceZone,v.announceKind,&place,&body,v.announcePhase);
+        check(std::wcscmp(body,labels[i])==0,"selection wording includes Clear and names the chosen mode");
+        check(!keys.Update(gs,.1f,1).announce,"selection emits once without a duplicate approaching card");
+    }
+    keys.ForceNext(); keys.ForceNext(); keys.ForceNext(); keys.ForceNext();
+    auto latest=keys.Update(gs,.1f,1);
+    check(latest.announce && latest.announceKind==EventKind::None,"rapid cycling coalesces to latest Clear selection");
+    keys.ForceNext(); keys.ForceClear();
+    latest=keys.Update(gs,.1f,1);
+    check(latest.announce && latest.announceKind==EventKind::None && !keys.Update(gs,.1f,1).announce,
+          "F10 clears and cancels an unshown start alert");
+    keys.ForceNext();
+    check(!keys.Update(paused,.1f,1).announce,"selection waits while the menu is open");
+    keys.ForceNext();
+    check(!keys.Update(cutscene,.1f,1).announce,"selection waits during story suppression");
+    latest=keys.Update(gs,.1f,1);
+    check(latest.announce && latest.announceKind==EventKind::Storm,"return shows latest deferred mode");
+    g_cfg.announcements=false; keys.ForceNext();
+    check(!keys.Update(gs,.1f,1).announce,"disabled announcements discard selection feedback");
+    g_cfg.announcements=true;
+    check(!keys.Update(gs,.1f,1).announce,"reenabling HUD does not replay a discarded selection");
+    keys.SetFrozen(true); keys.ForceClear();
+    check(!keys.Update(gs,.1f,1).announce,"freeze keeps manual clear feedback out of test captures");
+    keys.SetFrozen(false);
+    check(!keys.Update(gs,.1f,1).announce,"unfreezing does not replay hidden feedback");
+    AlertText(Zone_Desert,EventKind::Snow,&place,&body,AlertPhase::Selected);
+    check(std::wcsstr(body,L"Selected: Snow") && std::wcsstr(body,L"local: Sandstorm"),
+          "selection distinguishes forced mode from Auto regional climate");
+    g_cfg.regional[Zone_Desert].look=RegionalLook::Snow;
+    AlertText(Zone_Desert,EventKind::Normal,&place,&body,AlertPhase::Selected);
+    check(std::wcsstr(body,L"Selected: Rain") && std::wcsstr(body,L"local: Snow"),
+          "selection reports configured regional palette separately");
     std::puts("PASS: scheduling, regions, unusual weather looks, lifecycle, pause, cutscenes and clearing");
 }
