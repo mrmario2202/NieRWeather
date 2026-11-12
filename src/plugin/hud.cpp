@@ -34,6 +34,7 @@ template <class T> static void Rel(T*& p) { if (p) { p->Release(); p = nullptr; 
 void HudRelease() {
     Rel(H.srv); Rel(H.tex); Rel(H.vs); Rel(H.ps); Rel(H.cb); Rel(H.blend); Rel(H.rs); Rel(H.ds); Rel(H.samp);
     H.texW = H.texH = 0;
+    H.failed = false;   // a new device gets a fresh pipeline attempt
 }
 
 static bool AnnouncementsEnabled() {
@@ -198,8 +199,17 @@ static bool MakePanel(ID3D11Device* dev, UINT screenW, UINT screenH) {
 
 void HudDraw(ID3D11Device* dev, ID3D11DeviceContext* ctx, UINT w, UINT h, float dt, bool hidden) {
     if (!AnnouncementsEnabled()) return;
-    if (!H.active || H.failed || !dev || !ctx || w == 0 || h == 0) return;
+    if (!H.active || !dev || !ctx || w == 0 || h == 0) return;
     if (hidden) return;   // waits through menus / cutscenes; the timer doesn't run
+    // Resources belong to one device: after a device change (recreated swap chain/device) drop them. Children keep
+    // their device alive, so the pointer comparison cannot match a recycled address.
+    if (H.vs) {
+        ID3D11Device* owner = nullptr; H.vs->GetDevice(&owner);
+        const bool same = owner == dev;
+        if (owner) owner->Release();
+        if (!same) HudRelease();
+    }
+    if (H.failed) { H.active = false; return; }   // no pipeline: don't leave a card that can never draw
     if (!H.vs && !CreatePipeline(dev)) { H.failed = true; return; }
     if (!H.srv || H.texW != w || H.texH != h || H.texScale != g_cfg.announcementScale) {
         Rel(H.srv); Rel(H.tex);

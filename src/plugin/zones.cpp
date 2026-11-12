@@ -164,6 +164,10 @@ static Look FloodedCityStorm() {
     return l;
 }
 
+static bool g_noteManual = false;
+static int g_notePreviewZone = -1;
+void AlertSetStatusNote(bool manualPreview, int previewZone) { g_noteManual = manualPreview; g_notePreviewZone = previewZone; }
+
 void AlertText(int zone, EventKind kind, const wchar_t** place, const wchar_t** body, AlertPhase phase,
                const Look* visibleLook, float groundWet, float snowCover) {
     static const wchar_t* kPlace[Zone_Count] = {L"UNKNOWN AREA", L"CITY RUINS", L"RESISTANCE CAMP", L"FACTORY",
@@ -188,8 +192,18 @@ void AlertText(int zone, EventKind kind, const wchar_t** place, const wchar_t** 
             (groundWet > .01f ? L" Snow cover and wet ground remain." : L" Snow cover remains.") :
             groundWet > .01f ? L" Wet ground remains." : L"";
         static thread_local wchar_t status[160];
-        std::swprintf(status, 160, L"Current: %ls.%ls", current, surface);
+        const wchar_t* note = g_noteManual ? L" (F9 preview active)" : g_notePreviewZone > 0 ? L" (F8 zone preview active)" : L"";
+        std::swprintf(status, 160, L"Current: %ls.%ls%ls", current, surface, note);
+        g_noteManual = false; g_notePreviewZone = -1;   // one-shot: belongs to the card just emitted
         *body = status;
+        return;
+    }
+    if (phase == AlertPhase::Auto) {
+        *body = L"Preview off: automatic weather schedule.";
+        return;
+    }
+    if (phase == AlertPhase::ZonePreview) {
+        *body = kind == EventKind::None ? L"Zone preview off: actual zone look." : L"Zone preview: showing this zone's look.";
         return;
     }
     if (phase == AlertPhase::Selected) {

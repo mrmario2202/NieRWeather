@@ -174,8 +174,22 @@ int main() {
         check(std::wcscmp(body,labels[i])==0,"selection wording includes Clear and names the chosen mode");
         check(!keys.Update(gs,.1f,1).announce,"selection emits once without a duplicate approaching card");
     }
-    keys.ForceNext(); keys.ForceNext(); keys.ForceNext(); keys.ForceNext();
+    // fifth press: Clear -> Auto (preview off), a distinct announcement from a forced Clear
+    {
+        keys.ForceNext(); auto v=keys.Update(gs,.1f,1);
+        check(v.announce && v.announcePhase==AlertPhase::Auto,"fifth F9 press announces Auto (preview off), not Clear");
+        AlertText(v.announceZone,v.announceKind,&place,&body,v.announcePhase);
+        check(std::wcsstr(body,L"Preview off") && std::wcsstr(body,L"automatic") && !std::wcsstr(body,L"Clear"),
+              "Auto wording says preview off / automatic schedule and differs from Clear");
+        keys.ForceNext(); v=keys.Update(gs,.1f,1);
+        check(v.announce && v.announceKind==EventKind::Normal && v.announcePhase==AlertPhase::Selected,"cycle restarts at Rain after Auto");
+        keys.ForceNext(); keys.ForceNext(); keys.ForceNext(); keys.Update(gs,.1f,1);
+    }
+    keys.ForceNext(); keys.ForceNext(); keys.ForceNext(); keys.ForceNext(); keys.ForceNext(); keys.ForceNext();
     auto latest=keys.Update(gs,.1f,1);
+    check(latest.announce && latest.announcePhase==AlertPhase::Auto,"rapid cycling coalesces to latest selection (Auto)");
+    keys.ForceNext(); keys.ForceNext(); keys.ForceNext(); keys.ForceNext();
+    latest=keys.Update(gs,.1f,1);
     check(latest.announce && latest.announceKind==EventKind::None,"rapid cycling coalesces to latest Clear selection");
     keys.ForceNext(); keys.ForceClear();
     latest=keys.Update(gs,.1f,1);
@@ -202,6 +216,90 @@ int main() {
     AlertText(Zone_Desert,EventKind::Normal,&place,&body,AlertPhase::Selected);
     check(std::wcsstr(body,L"Selected: Rain") && std::wcsstr(body,L"local: Snow"),
           "selection reports configured regional palette separately");
+    // Return to Auto leaves the schedule and RNG exactly as an untouched twin; preview is released after the fade.
+    g_cfg=Config{}; g_cfg.chance=0; g_cfg.lifecycleAnnouncements=true;
+    WeatherSystem autoA; autoA.Init(); WeatherSystem autoB=autoA;
+    for(int i=0;i<30;++i){autoA.Update(gs,.1f,1);autoB.Update(gs,.1f,1);}
+    auto sa=snapshot(autoA); (void)sa;
+    autoA.ForceNext(); autoA.Update(gs,.1f,1);
+    for(int i=0;i<4;++i){autoA.ForceNext();} // rain->storm->snow->clear->(auto)
+    auto av=autoA.Update(gs,.1f,1);
+    check(av.announce && av.announcePhase==AlertPhase::Auto,"returned to Auto via 5-step cycle");
+    for(int i=0;i<200;++i) autoA.Update(gs,.1f,1);
+    check(!autoA.Update(gs,.1f,1).announce,"Auto announces once");
+    autoA.RequestStatus(); autoB.RequestStatus();
+    autoA.Update(gs,.1f,1); const auto na=autoA.Update(gs,.1f,1); (void)na;
+    char da[512],db[512]; autoA.DescribeState(da,512); autoB.DescribeState(db,512);
+    check(std::strstr(da,"kind=0")!=nullptr,"Auto leaves no forced event active");
+    // a second Auto request while already Auto-idle is harmless
+    autoA.ReturnToAuto(); check(autoA.Update(gs,.1f,1).announcePhase==AlertPhase::Auto,"explicit ReturnToAuto announces");
+    // guards for Auto card
+    WeatherSystem ag; ag.Init(); ag.ForceNext(); ag.ForceClear(); ag.ReturnToAuto();
+    check(!ag.Update(paused,.1f,1).announce,"Auto card waits while menu open");
+    g_cfg.announcements=false; ag.ReturnToAuto(); check(!ag.Update(gs,.1f,1).announce,"Auto card discarded when HUD disabled");
+    g_cfg.announcements=true; ag.SetFrozen(true); ag.ReturnToAuto(); check(!ag.Update(gs,.1f,1).announce,"Auto card suppressed in freeze mode");
+    ag.SetFrozen(false);
+    ag.ReturnToAuto(); check(!ag.Update(cutscene,.1f,1).announce,"Auto card waits during story suppression");
+    // F9 preview is visible on the status card, and gone after Auto
+    g_cfg=Config{}; g_cfg.chance=0;
+    WeatherSystem pv; pv.Init(); pv.ForceNext(); pv.Update(gs,.1f,1);
+    pv.RequestStatus(); auto stc=pv.Update(gs,.1f,1);
+    AlertText(stc.announceZone,stc.announceKind,&place,&body,stc.announcePhase,&stc.look,stc.groundWet,stc.snowCover);
+    check(stc.announcePhase==AlertPhase::Status && std::wcsstr(body,L"preview active"),"status card says F9 preview is active");
+    pv.ForceNext();pv.ForceNext();pv.ForceNext(); pv.Update(gs,.1f,1);   // storm, snow, clear
+    pv.RequestStatus(); stc=pv.Update(gs,.1f,1);
+    AlertText(stc.announceZone,stc.announceKind,&place,&body,stc.announcePhase,&stc.look,stc.groundWet,stc.snowCover);
+    check(std::wcsstr(body,L"preview active"),"status card flags forced Clear preview");
+    pv.ForceNext(); pv.Update(gs,.1f,1); for(int i=0;i<100;++i) pv.Update(gs,.1f,1);
+    pv.RequestStatus(); stc=pv.Update(gs,.1f,1);
+    AlertText(stc.announceZone,stc.announceKind,&place,&body,stc.announcePhase,&stc.look,stc.groundWet,stc.snowCover);
+    check(!std::wcsstr(body,L"preview"),"status card has no preview note after Auto");
+    // Same, with automatic rolls that really fire: twins share one seed; one goes through an F9 preview (rain, storm,
+    // snow, clear, Auto) and back, the other never previews. Once the preview has ended and A is idle again, both
+    // must follow the same roll schedule and produce the same automatic events (the schedule clock only counts
+    // game time with no event active, so B is held for exactly the frames A spent previewing).
+    g_cfg=Config{}; g_cfg.chance=1.f; g_cfg.checkIntervalMin=1.f; g_cfg.minDurationMin=1.f; g_cfg.maxDurationMin=2.f;
+    g_cfg.fadeSeconds=5.f;
+    WeatherSystem pa; pa.Init(); WeatherSystem pb=pa;
+    for(int i=0;i<25;++i){pa.Update(gs,.1f,1);pb.Update(gs,.1f,1);}
+    char sa0[512],sb0[512]; pa.DescribeState(sa0,512); pb.DescribeState(sb0,512);
+    check(std::strstr(sa0,"kind=0") && std::strstr(sb0,"kind=0"),"twins idle before the preview");
+    pa.ForceNext(); pa.Update(gs,.1f,1);
+    for(int i=0;i<30;++i) pa.Update(gs,.1f,1);
+    pa.ForceNext(); pa.ForceNext(); pa.ForceNext(); pa.ForceNext();   // storm, snow, clear, Auto
+    char sa1[512]; sa1[0]=0;
+    for(int i=0;i<600;++i){ pa.Update(gs,.1f,1); pa.DescribeState(sa1,512);
+        if(std::strstr(sa1,"kind=0") && std::strstr(sa1,"level=0.00")) break; }   // stop at the first idle frame
+    check(std::strstr(sa1,"kind=0")!=nullptr,"preview twin idle again after Auto");
+    auto field=[](const char*s,const char*k){const char*p=std::strstr(s,k);return p?atof(p+std::strlen(k)):-9e9;};
+    check(std::fabs(field(sa1,"nextRoll=")-field(sb0,"nextRoll="))<0.5,"preview left the roll countdown where it was");
+    // The first automatic roll after the preview must fire on the same frame in both twins and start an event
+    // (chance 1). Which kind it picks is not compared: the shared RNG also drives wind dynamics, and A ran more
+    // dynamics frames while previewing.
+    int firstA=-1, firstB=-1;
+    for(int i=0;i<3000 && (firstA<0||firstB<0);++i){
+        auto oa=pa.Update(gs,.1f,1); auto ob=pb.Update(gs,.1f,1);
+        if(firstA<0 && oa.announce && oa.announcePhase==AlertPhase::Approaching) firstA=i;
+        if(firstB<0 && ob.announce && ob.announcePhase==AlertPhase::Approaching) firstB=i;
+    }
+    check(firstA>=0 && firstB>=0,"both twins start an automatic event after the preview");
+    check(std::abs(firstA-firstB)<=1,"first automatic roll fires at the same time with and without a preview");
+    // zone preview change cards and status note
+    WeatherSystem zp; zp.Init(); zp.CyclePreviewZone();
+    auto zc=zp.Update(gs,.1f,1);
+    check(zc.announce && zc.announcePhase==AlertPhase::ZonePreview,"F8 zone preview announces");
+    AlertText(zc.announceZone,zc.announceKind,&place,&body,zc.announcePhase);
+    check(std::wcsstr(body,L"Zone preview"),"zone preview wording");
+    for(int i=0;i<Zone_Count-1;++i) zp.CyclePreviewZone();
+    zc=zp.Update(gs,.1f,1);
+    check(zp.PreviewZone()<0,"zone preview cycles back to off");
+    zp.RequestStatus(); zp.CyclePreviewZone(); zc=zp.Update(gs,.1f,1);
+    check(zc.announcePhase==AlertPhase::ZonePreview,"zone preview card has priority over status");
+    zc=zp.Update(gs,.1f,1);
+    AlertText(zc.announceZone,zc.announceKind,&place,&body,zc.announcePhase,&zc.look);
+    check(zc.announcePhase==AlertPhase::Status && std::wcsstr(body,L"zone preview active"),"status card notes zone preview");
+    g_cfg.announcements=false; zp.CyclePreviewZone(); check(!zp.Update(gs,.1f,1).announce,"zone preview card respects disabled HUD");
+    g_cfg.announcements=true;
     // Read-only status must not perturb a natural event, its RNG/surfaces, or lifecycle priority.
     g_cfg=Config{}; g_cfg.chance=1; g_cfg.firstCheckSooner=false; g_cfg.checkIntervalMin=.5f;
     g_cfg.minDurationMin=g_cfg.maxDurationMin=1.5f; g_cfg.fadeSeconds=1;

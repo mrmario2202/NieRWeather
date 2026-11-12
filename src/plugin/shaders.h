@@ -16,7 +16,7 @@ cbuffer Frame : register(b0)
     float4 gGrade;           // desat, exposure, fogSky, wet
     float4 gTint;            // rgb tint, lightning flash
     float4 gMisc;            // strength (event level * user), openness, debug view, far depth value (0 or 1)
-    float4 gParticle;        // type (1 rain 2 snow 3 sand), amount, box size, streak
+    float4 gParticle;        // type (1 rain 2 snow 3 sand), amount, box size, streak (snow: depth layer count 1..3)
     float4 gWind;            // x, z wind (m/s), y fall speed, w particle count
     float4 gProj;            // P00, P11, P20, P21 of the game's projection (view pos from depth)
     float4 gWet;             // x surface wetness, y puddle level, z ripple strength, w openness
@@ -723,6 +723,18 @@ PartOut VS_Particles(uint vid : SV_VertexID, uint iid : SV_InstanceID)
 
     // vel = current velocity (streak direction); disp = displacement so far, using the integrated wind so a
     // changing wind (gusts, fades) bends the paths instead of teleporting every particle
+    // Snow depth layers, all in this one draw: 0 near (large, soft, slow), 1 mid, 2 far (fine, dense, fogged).
+    // gParticle.w = layer count for snow (1 mid only, 2 + far, 3 + near). The layer comes from a stable per-instance
+    // hash, so when the count swells or fades every layer thins evenly.
+    bool isSnow = type > 1.5 && type < 2.5;
+    int layer = 1;
+    if (isSnow && gParticle.w > 1.5)
+    {
+        float hl = Hash(iid * 2654435761u + 977u);
+        layer = hl < 0.38 ? 2 : ((gParticle.w > 2.5 && hl > 0.88) ? 0 : 1);
+    }
+    if (layer != 1) box = layer == 0 ? 9.0 : 60.0;
+
     float3 vel, disp;
     float2 wo = gWindOff.xz;
     if (type < 1.5)        // rain
@@ -733,9 +745,10 @@ PartOut VS_Particles(uint vid : SV_VertexID, uint iid : SV_InstanceID)
     }
     else if (type < 2.5)   // snow: slow, drifting, swaying
     {
-        float k = 0.7 + 0.6 * h4;
-        vel = float3(gWind.x * 0.6, -gWind.y * k, gWind.z * 0.6);
-        disp = float3(wo.x * 0.6, -gWind.y * k * t, wo.y * 0.6);
+        float k = (0.7 + 0.6 * h4) * (layer == 0 ? 0.7 : (layer == 2 ? 1.15 : 1.0));
+        float drift = layer == 0 ? 0.45 : (layer == 2 ? 0.8 : 0.6);
+        vel = float3(gWind.x * drift, -gWind.y * k, gWind.z * drift);
+        disp = float3(wo.x * drift, -gWind.y * k * t, wo.y * drift);
     }
     else                   // sand: mostly horizontal, gusty
     {
@@ -746,8 +759,9 @@ PartOut VS_Particles(uint vid : SV_VertexID, uint iid : SV_InstanceID)
     }
 
     float3 p = h * box + disp;
-    if (type > 1.5 && type < 2.5)
-        p.xz += float2(sin(t * (0.7 + h4) + h.x * 30), cos(t * (0.5 + h4) + h.z * 30)) * 0.6;
+    if (isSnow)
+        p.xz += float2(sin(t * (0.7 + h4) + h.x * 30), cos(t * (0.5 + h4) + h.z * 30))
+              * (layer == 0 ? 0.3 : (layer == 2 ? 1.0 : 0.6));
     float3 rel = p - gCamPosTime.xyz;
     rel -= box * floor(rel / box + 0.5);      // wrap into a box centred on the camera
     float3 w = gCamPosTime.xyz + rel;
@@ -759,13 +773,15 @@ PartOut VS_Particles(uint vid : SV_VertexID, uint iid : SV_InstanceID)
     // sand streaks are fast and would smear across the lens, so they fade out further from the camera
     float nearFade = type > 2.5 ? saturate((dist - 2.5) / 3.0) : saturate((dist - 0.6) / 1.2);
     o.alpha = edge * nearFade;
+    // far snow fills in behind the mid layer and thins into the fog with distance
+    if (layer == 2) o.alpha *= saturate((dist - 9.0) / 5.0) * exp(-dist * (gFog.w + 0.01));
 
     uint corner = vid % 6u;
     float2 q = float2((corner == 1 || corner == 2 || corner == 4) ? 1 : -1,
                       (corner == 2 || corner == 4 || corner == 5) ? 1 : 0);
     o.uv = q;
     o.age = 0;
-    o.seed = 0;
+    o.seed = layer;   // snow: depth layer for the flake profile
 
     float4 c0 = Project(w);
     float pxSize;
@@ -788,7 +804,11 @@ PartOut VS_Particles(uint vid : SV_VertexID, uint iid : SV_InstanceID)
     {
         c1 = c0;
         axis = float2(0, 1);
-        pxSize = clamp(180.0 / max(c0.w, 0.1), 1.5, 9.0) * (0.7 + 0.6 * h4);
+        // perspective size per layer (the old single layer clamped almost every flake to the same 9 px)
+        float z = max(c0.w, 0.1);
+        pxSize = layer == 0 ? clamp(40.0 / z, 6.0, 18.0) * (0.8 + 0.4 * h4)
+               : layer == 2 ? clamp(26.0 / z, 1.4, 2.2) * (0.8 + 0.4 * h4)
+               :              clamp(80.0 / z, 2.2, 9.0) * (0.7 + 0.6 * h4);
     }
     perp = float2(-axis.y, axis.x);
 
@@ -864,8 +884,10 @@ float4 PS_Particles(PartOut i) : SV_Target
     }
     else if (type < 2.5)
     {
+        // i.seed = depth layer: near flakes are out of focus (broad, faint), far ones fine points
         float r = length(float2(i.uv.x, i.uv.y * 2 - 1));
-        a *= saturate(1 - r) * saturate(1 - r) * 0.9;
+        float f = saturate(1 - r);
+        a *= i.seed < 0.5 ? f * 0.55 : (i.seed > 1.5 ? saturate(1.25 * (1 - r * r)) : f * f * 0.9);
         col = float3(0.95, 0.97, 1.0) * RefLuma() * 1.15;
     }
     else

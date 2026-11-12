@@ -42,6 +42,7 @@ static void Run(ID3D11Device* dev, ID3D11DeviceContext* ctx) {
     ID3D11Texture2D* target = nullptr;
     ID3D11RenderTargetView* rtv = nullptr;
     Check(SUCCEEDED(dev->CreateTexture2D(&td, nullptr, &target)), "offscreen texture");
+    ID3D11Texture2D* targetKeep = target; targetKeep->AddRef();
     HRESULT hr = dev->CreateRenderTargetView(target, nullptr, &rtv); target->Release();
     Check(SUCCEEDED(hr), "offscreen target");
     ctx->OMSetRenderTargets(1, &rtv, nullptr); rtv->Release();
@@ -50,6 +51,18 @@ static void Run(ID3D11Device* dev, ID3D11DeviceContext* ctx) {
     HudShow(L"CITY RUINS", L"Thunderstorm approaching.");
     HudDraw(dev, ctx, 1920, 1080, .35f, false);
     Check(H.srv && H.ph == 100 && H.pw >= 480 && H.pw <= 1152, "default panel geometry");
+    {   // Output colour: card paper must sit near the game's own UI level (measured ~125-130/255 luminance live), not full white.
+        D3D11_TEXTURE2D_DESC sd = {}; targetKeep->GetDesc(&sd);
+        sd.Usage = D3D11_USAGE_STAGING; sd.BindFlags = 0; sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        ID3D11Texture2D* st = nullptr; Check(SUCCEEDED(dev->CreateTexture2D(&sd, nullptr, &st)), "card output staging");
+        ctx->CopyResource(st, targetKeep);
+        D3D11_MAPPED_SUBRESOURCE mp = {}; Check(SUCCEEDED(ctx->Map(st, 0, D3D11_MAP_READ, 0, &mp)), "map card output");
+        const UINT px0 = (UINT)(g_cfg.announcementX * 1920) + 20, py0 = (UINT)(g_cfg.announcementY * 1080) + H.ph - 12;
+        const unsigned char* q = (const unsigned char*)mp.pData + py0 * mp.RowPitch + px0 * 4;
+        const double lum = 0.2126 * q[0] + 0.7152 * q[1] + 0.0722 * q[2];
+        ctx->Unmap(st, 0); st->Release(); targetKeep->Release();
+        Check(lum > 95 && lum < 140, "card background luminance matches the game's native panel level (not full bright)");
+    }
     Check(H.texW == 1920 && H.texH == 1080 && H.texScale == 1.f, "default cache");
     // Rapid hotkey choices replace the active card and restart its hold rather than queueing old modes.
     HudShow(L"CITY RUINS", L"Selected: Clear.");
@@ -116,6 +129,30 @@ static void Run(ID3D11Device* dev, ID3D11DeviceContext* ctx) {
     g_cfg.announcements = true; HudShow(L"CITY RUINS", L"Rain approaching.");
     g_cfg.announcements = false;
     Check(!HudActive() && !H.pending, "active query clears queued alert immediately");
+    // C2: a card whose pipeline failed must not stay "active" forever.
+    g_cfg = Config{}; HudRelease();
+    HudShow(L"CITY RUINS", L"Rain approaching.");
+    H.failed = true;
+    HudDraw(dev, ctx, 640, 720, .1f, false);
+    Check(!HudActive(), "failed pipeline does not leave a stale active card");
+    HudRelease(); Check(!H.failed, "release (new device) clears sticky failure");
+    // C2: device change without HudRelease must not reuse the old device's objects.
+    HudShow(L"CITY RUINS", L"Rain approaching.");
+    HudDraw(dev, ctx, 640, 720, .1f, false);
+    Check(H.vs != nullptr, "pipeline built on first device");
+    ID3D11Device* dev2 = nullptr; ID3D11DeviceContext* ctx2 = nullptr;
+    Check(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &dev2, nullptr, &ctx2)), "second device");
+    HudDraw(dev2, ctx2, 640, 720, .1f, false);
+    ID3D11Device* owner = nullptr; H.vs->GetDevice(&owner);
+    bool moved = owner == dev2; owner->Release();
+    HudRelease(); ctx2->ClearState(); ctx2->Release(); dev2->Release();
+    Check(moved, "device change rebuilds pipeline and card on the new device");
+    // Rapid repeated shows must not accumulate textures: each show drops the old card.
+    HudShow(L"A", L"one"); HudDraw(dev, ctx, 640, 720, .1f, false);
+    HudShow(L"B", L"two"); HudShow(L"C", L"three");
+    Check(!H.srv && !H.tex && H.body == L"three" && H.t == 0, "newest show wins and drops old texture");
+    HudShow(nullptr, nullptr); HudDraw(dev, ctx, 640, 720, 0, false);
+    Check(H.srv && H.ph >= 67, "empty text still draws a card");
 }
 int main() {
     ID3D11Device* dev = nullptr; ID3D11DeviceContext* ctx = nullptr;

@@ -696,6 +696,12 @@ struct alignas(16) FrameCB {
     float printDir[48][4];     // xy = cos/sin of heading, z = strength
 };
 
+// Snowfall depth layers drawn inside the one snow draw (same instance budget): the Low/Medium/High presets set
+// ParticleDensity 0.5/0.75/1.0, so the same setting picks 1 (mid only), 2 (+ far) or 3 (+ near) layers.
+static float SnowLayers(float particleDensity) {
+    return particleDensity >= 0.9f ? 3.f : particleDensity >= 0.6f ? 2.f : 1.f;
+}
+
 // footprints fade as fresh snow fills them in
 static void FillFootprints(FrameCB& f) {
     float mnx = 1e9f, mnz = 1e9f, mxx = -1e9f, mxz = -1e9f;
@@ -975,7 +981,8 @@ static void RenderWeather(ID3D11RenderTargetView* targetRTV, ID3D11Texture2D* ta
             float a = ly.amount * vis;
             if (a <= 0.01f) continue;
             int count = (int)(ly.maxCount * fminf(a, 2.f));
-            f.particle[0] = (float)ly.type; f.particle[1] = fminf(1.f, a); f.particle[2] = ly.box; f.particle[3] = L.streak;
+            f.particle[0] = (float)ly.type; f.particle[1] = fminf(1.f, a); f.particle[2] = ly.box;
+            f.particle[3] = ly.type == 2 ? SnowLayers(g_cfg.particleDensity) : L.streak;   // snow: layer count
             f.wind[0] = L.windX; f.wind[1] = ly.fall; f.wind[2] = L.windZ; f.wind[3] = (float)count;
             UploadCB(f);
             oDrawInstanced(R.ctx, 6, count, 0, 0);
@@ -1401,8 +1408,10 @@ static void FrameUpdate() {
         AlertText(R.wo.announceZone, R.wo.announceKind, &place, &body, R.wo.announcePhase,
                   &R.wo.look, R.wo.groundWet, R.wo.snowCover);
         HudShow(place, body);
-        if (R.wo.announcePhase != AlertPhase::Status &&
-            (R.wo.announcePhase == AlertPhase::Approaching || R.wo.announcePhase == AlertPhase::Selected || g_cfg.lifecycleAnnouncementSound))
+        const AlertPhase ph = R.wo.announcePhase;
+        const bool ringPhase = ph == AlertPhase::Approaching || ph == AlertPhase::Selected || ph == AlertPhase::Auto;
+        const bool lifecyclePhase = ph == AlertPhase::Easing || ph == AlertPhase::Cleared;
+        if (ringPhase || (lifecyclePhase && g_cfg.lifecycleAnnouncementSound))
             AudioPlayAlert(g_cfg.volume * g_cfg.announcementVolume * R.gameSeGain);
         Log("announce: %s in %s phase=%d", EventKindName(R.wo.announceKind), ZoneName(R.wo.announceZone), (int)R.wo.announcePhase);
     }

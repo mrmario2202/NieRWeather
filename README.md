@@ -3,8 +3,11 @@
 Occasional, zone-specific weather for NieR:Automata (Steam, 2026 build 25901062), with procedural ambient sound.
 Purely visual: no gameplay changes.
 
-Version 0.6 adds a silent **F6 current-weather card**, independently adjustable shelter-detail sound, and
-fixes for scaled-depth surfaces, shader-state compatibility, audio recovery and live INI editing.
+Version 0.7 adds **layered snowfall** (big soft near flakes, shrinking mid flakes, fine far specks), an **Auto step
+at the end of the F9 cycle** that returns to the natural schedule with a card, an F8 zone-preview card, a status
+card that notes an active preview, and more reliable HUD cards under rapid changes and resizing. Version 0.6 added
+the silent **F6 current-weather card**, adjustable shelter-detail sound, and fixes for scaled-depth surfaces,
+shader-state compatibility, audio recovery and live INI editing.
 Regional climates, lifecycle alerts, F9 selection cards, adaptive HUD layout, quality presets and persistence
 remain available. Existing personal settings keep their previous defaults.
 
@@ -100,6 +103,11 @@ of tracing screen-space reflections; `SurfaceOcclusion=1` uses more precise visi
 and snow. Surface occlusion costs extra GPU time and cannot detect off-screen roofs. Defaults are reflections on
 and precise surface occlusion off.
 
+Snowfall is drawn in depth layers inside the same single snow draw: near large out-of-focus flakes, mid flakes
+that shrink with distance, and fine far specks beyond the old 26 m box. `ParticleDensity` also chooses the layer
+count: below 0.6 gives 1 layer (mid only), 0.6 to under 0.9 gives 2 (mid + far), 0.9 and above gives 3 (+ near).
+The Low / Medium / High presets (0.5 / 0.75 / 1.0) therefore draw 1 / 2 / 3 layers. Rain is unchanged.
+
 `[Visual] QualityPreset=Custom` is the default and keeps your individual graphics settings. Change it to `Low`,
 `Medium` or `High` for a bundled setting. Presets override the individual `ParticleDensity`, `PuddleReflections`,
 `ReflectionMemory` and `SurfaceOcclusion` values, including values already present in older INIs. Switch back to
@@ -170,14 +178,17 @@ Hotkeys (`Hotkeys=1`; ignored while Alt, Ctrl or Shift is held, so overlay short
 
 | Key | Action |
 |---|---|
-| F9 | Start weather now (again: City Ruins thunderstorm, again: snow, again: clear) |
+| F9 | Start weather now (again: City Ruins thunderstorm, again: snow, again: clear, again: Auto = preview off, back to the natural schedule) |
 | F10 | Clear weather |
 | F6 | Show current local weather and lingering wetness/snow without changing conditions |
 | F7 | Lightning strike straight ahead (held lit 1.5 s, for testing) |
-| F8 | Preview another zone's look where you are standing (cycles all zones, then off) |
+| F8 | Preview another zone's look where you are standing (cycles all zones, then off); shows a `Zone preview` card on and off |
 | F11 | Debug views: depth, sky openness |
 
-F9 shows a HUD card for every selection: `Selected: Rain`, `Storm`, `Snow`, or `Clear`.
+F9 shows a HUD card for every selection: `Selected: Rain`, `Storm`, `Snow`, or `Clear`; the fifth press shows
+`Preview off: automatic weather schedule.` and leaves no forced event active (the schedule and RNG are untouched).
+F6 appends `(F9 preview active)` or `(F8 zone preview active)` while a preview is on. Preview/Auto cards also ring
+the alert sound like other selections; the zone-preview and F6 cards are silent.
 Rapid changes replace the previous card without waiting for the natural-event cooldown. If the region uses a
 different palette, the card also names the local weather (for example `Selected: Snow (local: Sandstorm)`).
 Long announcement bodies wrap and the card grows vertically within a bounded height. Short messages shrink
@@ -243,7 +254,7 @@ Third-party: MinHook (BSD-2), see `src/third_party/minhook/LICENSE.txt`.
 `tools/install.ps1` rebuilds and installs only while the game is closed, keeps a rollback DLL/settings copy, preserves
 the existing INI and verifies its hash. The installation receipt is `build/install-receipt.json`.
 `tools/check.ps1 [-IncludeDevice]` runs one bounded validation pass and saves reports under `build/`.
-`tools/package.ps1` requires a clean committed checkout, rebuilds it and creates `dist/NieRWeather-0.6.0.zip` with
+`tools/package.ps1` requires a clean committed checkout, rebuilds it and creates `dist/NieRWeather-0.7.0.zip` with
 a source commit/DLL hash manifest. A passing validation fingerprint must match the current source/tests/tools;
 stale results are refused. Packages contain no personal settings, logs or saves.
 

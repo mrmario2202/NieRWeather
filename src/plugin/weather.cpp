@@ -295,6 +295,7 @@ void WeatherSystem::UpdateDynamics(float dt) {
 
 void WeatherSystem::StartEvent(EventKind kind, float durationSec) {
     pendingSelection_ = false;
+    cycleClear_ = autoReturn_ = selectionAuto_ = false;
     pendingAnnounce_ = true;
     seenEvent_ = easingAnnounced_ = false; seenZone_ = Zone_None;
     clearedKind_ = EventKind::None; clearedWait_ = 0;
@@ -314,12 +315,25 @@ void WeatherSystem::StartEvent(EventKind kind, float durationSec) {
 void WeatherSystem::ForceNext() {
     // cycle: rain -> thunderstorm -> snow -> clear (storm and snow are City Ruins looks)
     testEvent_ = true;
+    if (kind_ == EventKind::None && cycleClear_) { ReturnToAuto(); return; }
     if (kind_ == EventKind::None) { fadeSec_ = 4.f; StartEvent(EventKind::Normal, 30 * 60.f); }
     else if (kind_ == EventKind::Normal) { fadeSec_ = 4.f; StartEvent(EventKind::Storm, 30 * 60.f); }
     else if (kind_ == EventKind::Storm) { fadeSec_ = 4.f; StartEvent(EventKind::Snow, 30 * 60.f); }
-    else ForceClear();
+    else { ForceClear(); cycleClear_ = true; }
     pendingAnnounce_ = false;
     pendingSelection_ = true;
+}
+
+void WeatherSystem::ReturnToAuto() {
+    // Ends any previewed event with the quick fade. Does not touch nextCheck_, RNG, cooldowns or surfaces.
+    if (kind_ != EventKind::None) Log("weather: preview off (back to automatic schedule)");
+    cycleClear_ = false; autoReturn_ = true;
+    fadeSec_ = 4.f;
+    kind_ = EventKind::None;
+    eventLeft_ = 0;
+    clearedKind_ = EventKind::None;
+    pendingAnnounce_ = false;
+    pendingSelection_ = selectionAuto_ = true;
 }
 
 void WeatherSystem::Force(EventKind kind) {
@@ -332,6 +346,7 @@ void WeatherSystem::Force(EventKind kind) {
 void WeatherSystem::ForceClear() {
     if (kind_ != EventKind::None) Log("weather: event cleared (hotkey)");
     testEvent_ = true;
+    cycleClear_ = autoReturn_ = selectionAuto_ = false;
     fadeSec_ = 4.f;
     kind_ = EventKind::None;
     eventLeft_ = 0;
@@ -345,12 +360,19 @@ void WeatherSystem::UpdateAnnouncements(WeatherOutput& out, float dt, bool pause
     if (eligible) alertCooldown_ = fmaxf(0.f, alertCooldown_ - dt);
     // Manual selection feedback bypasses the natural-event cooldown, but still respects
     // HUD disabling, pause/story protection and clean screenshot freeze mode.
-    if (!g_cfg.announcements || frozen_) pendingSelection_ = false;
+    if (!g_cfg.announcements || frozen_) pendingSelection_ = pendingZoneNote_ = selectionAuto_ = false;
     if (pendingSelection_ && eligible) {
         pendingSelection_ = false;
         out.announce = true; out.announceZone = out.zone; out.announceKind = kind_;
-        out.announcePhase = AlertPhase::Selected;
+        out.announcePhase = selectionAuto_ ? AlertPhase::Auto : AlertPhase::Selected;
+        selectionAuto_ = false;
         alertCooldown_ = g_cfg.announcementCooldownSeconds;
+    }
+    if (pendingZoneNote_ && eligible && !out.announce) {
+        pendingZoneNote_ = false;
+        out.announce = true; out.announceZone = out.zone;
+        out.announceKind = previewZone_ > 0 ? EventKind::Normal : EventKind::None;
+        out.announcePhase = AlertPhase::ZonePreview;
     }
     if (kind_ == EventKind::None) pendingAnnounce_ = false;
     else if (pendingAnnounce_ && !out.announce && !paused && !suppressed) {
@@ -389,6 +411,7 @@ void WeatherSystem::UpdateAnnouncements(WeatherOutput& out, float dt, bool pause
 void WeatherSystem::CyclePreviewZone() {
     previewZone_ = previewZone_ + 1 >= Zone_Count ? -1 : (previewZone_ < 1 ? 1 : previewZone_ + 1);
     Log("preview zone -> %s", previewZone_ < 0 ? "(off)" : ZoneName(previewZone_));
+    pendingZoneNote_ = true;
 }
 
 const char* WeatherSystem::DescribeState(char* buf, size_t n) const {
@@ -487,6 +510,7 @@ WeatherOutput WeatherSystem::Update(const GameState& gs, float dt, float opennes
         if (eventLevel_ <= 0.f && kind_ == EventKind::None) {
             shownKind_ = EventKind::None;
             fadeSec_ = g_cfg.fadeSeconds;
+            if (autoReturn_) { autoReturn_ = false; testEvent_ = false; }
         }
     }
 
@@ -646,6 +670,7 @@ WeatherOutput WeatherSystem::Update(const GameState& gs, float dt, float opennes
         pendingStatus_ = false;
         out.announce = true; out.announceZone = out.zone; out.announceKind = shownKind_;
         out.announcePhase = AlertPhase::Status;
+        AlertSetStatusNote(testEvent_ && !autoReturn_ && (kind_ != EventKind::None || cycleClear_), previewZone_);
     }
     return out;
 }

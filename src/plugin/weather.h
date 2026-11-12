@@ -45,9 +45,11 @@ public:
 
     // debug / hotkeys
     void RequestStatus() { pendingStatus_ = true; } // silent HUD query; never changes simulation
-    void ForceNext();
+    void ForceNext();                      // cycle rain -> storm -> snow -> clear -> auto (preview off)
+    void ReturnToAuto();                   // release the preview; schedule/RNG untouched
     void ForceClear();
     void CyclePreviewZone();               // debug: show another zone's look here (F8)
+    int PreviewZone() const { return previewZone_; }
     void SetPreviewZone(int zone) { previewZone_ = zone > 0 && zone < Zone_Count ? zone : -1; }
     void Force(EventKind kind);            // test: start this kind now with a quick fade (None = clear)
     // test: repeatable frames for screenshot comparison - instant fades and surfaces, no swell/gust/veer, no random
@@ -88,6 +90,10 @@ private:
     bool frozen_ = false;
     bool pendingAnnounce_ = false; // approaching alert deferred until the event is eligible
     bool pendingSelection_ = false; // latest hotkey choice, including Clear; transient and coalesced
+    bool cycleClear_ = false;      // F9 cycle sits on Clear; the next F9 returns to Auto
+    bool autoReturn_ = false;      // preview released; drop test pacing once the fade-out ends
+    bool selectionAuto_ = false;   // pending selection card is "Auto" rather than a mode
+    bool pendingZoneNote_ = false; // F8 zone-preview change card
     bool pendingStatus_ = false; // coalesced read-only request, not checkpointed
     bool seenEvent_ = false, easingAnnounced_ = false;
     int seenZone_ = Zone_None;

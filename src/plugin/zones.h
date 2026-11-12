@@ -49,12 +49,16 @@ struct Look {
 };
 
 enum class EventKind : int { None = 0, Normal = 1, Snow = 2, Storm = 3 }; // Auto snow/storm rolls are City-only; presets can override
-enum class AlertPhase { Approaching = 0, Easing, Cleared, Selected, Status };
+enum class AlertPhase { Approaching = 0, Easing, Cleared, Selected, Status, Auto, ZonePreview };
 const char* EventKindName(EventKind k);
 // Weather alert wording: header like "WEATHER ALERT  /  CITY RUINS", body like "Thunderstorm approaching."
 // Status callers pass the final visible look and surface outputs; defaults preserve existing alert callers.
 void AlertText(int zone, EventKind kind, const wchar_t** place, const wchar_t** body, AlertPhase phase = AlertPhase::Approaching,
                const Look* visibleLook = nullptr, float groundWet = 0, float snowCover = 0);
+
+// Context for Status cards, set by WeatherSystem when it emits one (same thread as the HUD formatter):
+// whether an F9 preview is active and which zone look (F8) is being previewed (-1 = none).
+void AlertSetStatusNote(bool manualPreview, int previewZone);
 
 // The look a zone gets for a given event kind (EventKind::None -> clear look).
 Look ZoneLook(int zone, EventKind kind);

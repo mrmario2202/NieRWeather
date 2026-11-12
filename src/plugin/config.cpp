@@ -57,7 +57,7 @@ static const char* kDefaultIni =
     "AnnouncementDuration=5.5\n"
     "; Where weather is drawn: Auto (before the HUD if possible), BeforeUI, Present (on top of everything)\n"
     "DrawMode=Auto\n"
-    "; F9 = start the next weather type now (rain -> storm -> snow -> clear), F10 = clear weather\n"
+    "; F9 = start the next weather type now (rain -> storm -> snow -> clear -> auto = preview off), F10 = clear weather\n"
     "; Debug keys: F11 = cycle debug views, F8 = preview another zone's look here, F7 = lightning strike\n"
     "; F6 = show current local weather without changing it (silent HUD card)\n"
     "Hotkeys=1\n"
