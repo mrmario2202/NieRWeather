@@ -102,16 +102,46 @@ float2 uv=float2((id<<1)&2,id&2);return float4(uv*float2(2,-2)+float2(-1,1),0,1)
     puts("PASS: real WARP class instances, one-to-two capture reuse, references and restored pixel colour");
 }
 // Special K adopts any swap chain whose window class it does not recognise as a hook helper; adopting our probe
-// swap chain removed the game's device. Mirror SK_Win32_IsDummyWindowClass's 'D...dummy' rule for our class.
-static void checkSpecialKDummyClass() {
-    check(SpecialKIgnoresWindowClass(kDummyWindowClass), "probe window class is ignored by Special K");
-    check(!SpecialKIgnoresWindowClass(L"NieRWeatherDummy"), "old probe class name (adopted by Special K) is rejected");
-    check(!SpecialKIgnoresWindowClass(L"NieR:Automata_MainWindow"), "game window class is not a dummy");
-    check(SpecialKIgnoresWindowClass(L"dxDUMMYwnd"), "dummy match is case-insensitive");
+// swap chain removed the game's device. SpecialKIgnoresWindowClass is OUR LOCAL MODEL of SK_Win32_IsDummyWindowClass's
+// 'D...dummy' rule (copied from reading Special K's source), so these checks only prove the class name fits that model.
+// They are not proof of Special K's behaviour; that is verified live by tools\check_specialk.ps1 (log: probe ignored).
+static void checkLocalModelOfSpecialKDummyClass() {
+    check(SpecialKIgnoresWindowClass(kDummyWindowClass), "[local model of SK rule] probe window class matches the ignored-class rule");
+    check(!SpecialKIgnoresWindowClass(L"NieRWeatherDummy"), "[local model of SK rule] old probe class name does not match the rule");
+    check(!SpecialKIgnoresWindowClass(L"NieR:Automata_MainWindow"), "[local model of SK rule] game window class is not a dummy");
+    check(SpecialKIgnoresWindowClass(L"dxDUMMYwnd"), "[local model of SK rule] dummy match is case-insensitive");
+}
+
+// Screenshot decoding of the backbuffer formats (8-bit and 10-bit unchanged, scRGB half float to SDR, others rejected).
+static void checkShotDecode() {
+    uint8_t out[6];
+    const uint32_t rgba[2] = {0xFF402010u, 0x00FFFFFFu};   // R=10 G=20 B=40 (little endian bytes R,G,B,A)
+    check(DecodeBackbufferRow(DXGI_FORMAT_R8G8B8A8_UNORM, (const uint8_t*)rgba, 2, out) &&
+          out[0] == 0x40 && out[1] == 0x20 && out[2] == 0x10 && out[3] == 0xFF && out[4] == 0xFF && out[5] == 0xFF, "RGBA8 decodes to BGR");
+    check(DecodeBackbufferRow(DXGI_FORMAT_B8G8R8A8_UNORM_SRGB, (const uint8_t*)rgba, 1, out) &&
+          out[0] == 0x10 && out[1] == 0x20 && out[2] == 0x40, "BGRA8 decodes to BGR");
+    const uint32_t tenBit = 0x3FFu | (0x200u << 10) | (0x101u << 20) | (3u << 30);   // R=1023 G=512 B=257
+    check(DecodeBackbufferRow(DXGI_FORMAT_R10G10B10A2_UNORM, (const uint8_t*)&tenBit, 1, out) &&
+          out[2] == 255 && out[1] == 128 && out[0] == 64, "R10G10B10A2 keeps the top 8 bits");
+    check(fabsf(HalfToFloat(0x3C00) - 1.f) == 0.f && HalfToFloat(0x4000) == 2.f && HalfToFloat(0xBC00) == -1.f &&
+          HalfToFloat(0x0000) == 0.f && fabsf(HalfToFloat(0x3555) - 0.333251953f) < 1e-6f &&
+          fabsf(HalfToFloat(0x0001) - 5.9604645e-8f) < 1e-12f && std::isinf(HalfToFloat(0x7C00)) && std::isnan(HalfToFloat(0x7E00)), "half float conversion (normal, denormal, inf, NaN)");
+    // scRGB: 0 -> 0, 0.5 -> sRGB 188, 1.0 (SDR white) -> 255, >1 clamps to 255, negative / NaN -> 0, inf -> 255
+    const uint16_t half[3][4] = {{0x0000, 0x3800, 0x3C00, 0x3C00}, {0x4000, 0xBC00, 0x7E00, 0x3C00}, {0x7C00, 0x2E66, 0x0001, 0x3C00}};   // 0x2E66 ~ 0.0999
+    uint8_t px[9];
+    check(DecodeBackbufferRow(DXGI_FORMAT_R16G16B16A16_FLOAT, (const uint8_t*)half[0], 1, px) && px[2] == 0 && px[1] == 188 && px[0] == 255, "scRGB 0 / 0.5 / 1.0 encode to 0 / 188 / 255");
+    check(DecodeBackbufferRow(DXGI_FORMAT_R16G16B16A16_FLOAT, (const uint8_t*)half[1], 1, px) && px[2] == 255 && px[1] == 0 && px[0] == 0, "scRGB above 1 clamps, negative and NaN become 0");
+    check(DecodeBackbufferRow(DXGI_FORMAT_R16G16B16A16_FLOAT, (const uint8_t*)half[2], 1, px) && px[2] == 255 && px[1] == 89 && px[0] == 0, "scRGB infinity clamps, 0.1 encodes to 89, denormal to 0");
+    check(DecodeBackbufferRow(DXGI_FORMAT_R16G16B16A16_FLOAT, (const uint8_t*)half, 3, px), "multi-pixel half row decodes");
+    check(px[3 + 2] == 255 && px[3 + 1] == 0 && px[3 + 0] == 0 && px[6 + 2] == 255, "pixel stride of 8 bytes is respected");
+    check(!DecodeBackbufferRow(DXGI_FORMAT_R32G32B32A32_FLOAT, (const uint8_t*)half, 1, px) && !ShotFormatSupported(DXGI_FORMAT_R11G11B10_FLOAT) &&
+          !ShotFormatSupported(DXGI_FORMAT_D32_FLOAT) && ShotFormatSupported(DXGI_FORMAT_R16G16B16A16_FLOAT), "unsupported backbuffer formats are rejected, not decoded as RGBA8");
+    puts("PASS: screenshot decode (8-bit, 10-bit, half float scRGB to SDR, unsupported rejected)");
 }
 
 int main() {
-    checkSpecialKDummyClass();
+    checkLocalModelOfSpecialKDummyClass();
+    checkShotDecode();
     HMODULE dll = LoadLibraryExW(L"d3d11.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
     auto create = (decltype(&D3D11CreateDevice))GetProcAddress(dll, "D3D11CreateDevice");
     check(create != nullptr, "D3D11 available");

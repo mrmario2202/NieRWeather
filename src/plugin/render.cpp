@@ -1598,9 +1598,61 @@ void RenderStartGpuProfile(int samples) {
 }
 bool RenderGpuProfileFinished() { return R.profileLeft == 0; }
 
+// Backbuffer formats the screenshot decoder understands. 8-bit and 10-bit are copied as-is; the 16-bit float scRGB
+// backbuffer Special K uses for HDR is tone-mapped to SDR by clamping (1.0 = SDR white) and sRGB-encoding.
+static bool ShotFormatSupported(DXGI_FORMAT f) {
+    switch (f) {
+        case DXGI_FORMAT_R8G8B8A8_UNORM: case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB: case DXGI_FORMAT_R8G8B8A8_TYPELESS:
+        case DXGI_FORMAT_B8G8R8A8_UNORM: case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB: case DXGI_FORMAT_B8G8R8A8_TYPELESS:
+        case DXGI_FORMAT_R10G10B10A2_UNORM: case DXGI_FORMAT_R10G10B10A2_TYPELESS:
+        case DXGI_FORMAT_R16G16B16A16_FLOAT: return true;
+        default: return false;
+    }
+}
+static float HalfToFloat(uint16_t h) {
+    const uint32_t sign = (uint32_t)(h & 0x8000) << 16;
+    uint32_t e = (h >> 10) & 0x1F, m = h & 0x3FF, bits;
+    if (e == 0) {
+        if (m == 0) bits = sign;
+        else { e = 127 - 14; while (!(m & 0x400)) { m <<= 1; --e; } m &= 0x3FF; bits = sign | (e << 23) | (m << 13); }
+    } else if (e == 31) bits = sign | 0x7F800000u | (m << 13);
+    else bits = sign | ((e + 112) << 23) | (m << 13);
+    float f; memcpy(&f, &bits, 4);
+    return f;
+}
+static uint8_t LinearToSrgb8(float v) {   // NaN and negatives -> 0, above 1 -> 255
+    if (!(v > 0.f)) return 0;
+    if (v >= 1.f) return 255;
+    const float e = v <= 0.0031308f ? v * 12.92f : 1.055f * powf(v, 1.f / 2.4f) - 0.055f;
+    return (uint8_t)(e * 255.f + 0.5f);
+}
+// One row of backbuffer pixels (format f, w pixels) to w 24-bit BGR pixels. Returns false for unsupported formats.
+static bool DecodeBackbufferRow(DXGI_FORMAT f, const uint8_t* srcRow, UINT w, uint8_t* dst) {
+    if (!ShotFormatSupported(f)) return false;
+    for (UINT x = 0; x < w; ++x) {
+        uint8_t r, g, b;
+        if (f == DXGI_FORMAT_R16G16B16A16_FLOAT) {
+            uint16_t h[4]; memcpy(h, srcRow + (size_t)x * 8, 8);
+            r = LinearToSrgb8(HalfToFloat(h[0])); g = LinearToSrgb8(HalfToFloat(h[1])); b = LinearToSrgb8(HalfToFloat(h[2]));
+        } else {
+            uint32_t v; memcpy(&v, srcRow + (size_t)x * 4, 4);
+            if (f == DXGI_FORMAT_R10G10B10A2_UNORM || f == DXGI_FORMAT_R10G10B10A2_TYPELESS) {
+                r = (uint8_t)((v & 0x3FF) >> 2); g = (uint8_t)(((v >> 10) & 0x3FF) >> 2); b = (uint8_t)(((v >> 20) & 0x3FF) >> 2);
+            } else if (f == DXGI_FORMAT_B8G8R8A8_UNORM || f == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB || f == DXGI_FORMAT_B8G8R8A8_TYPELESS) {
+                b = (uint8_t)v; g = (uint8_t)(v >> 8); r = (uint8_t)(v >> 16);
+            } else {   // R8G8B8A8 family
+                r = (uint8_t)v; g = (uint8_t)(v >> 8); b = (uint8_t)(v >> 16);
+            }
+        }
+        dst[x * 3] = b; dst[x * 3 + 1] = g; dst[x * 3 + 2] = r;
+    }
+    return true;
+}
+
 // Test tool: the finished frame (HUD included) as a 24-bit BMP. Stalls for one readback; only on request.
 static void CaptureBackbuffer(const std::wstring& path) {
     if (!R.backbuffer || R.bbDesc.SampleDesc.Count != 1) { Log("shot: no single-sample backbuffer"); return; }
+    if (!ShotFormatSupported(R.bbDesc.Format)) { Log("shot: unsupported backbuffer format %d (8-bit, 10-bit and R16G16B16A16_FLOAT only)", (int)R.bbDesc.Format); return; }
     D3D11_TEXTURE2D_DESC d = R.bbDesc;
     d.Usage = D3D11_USAGE_STAGING; d.BindFlags = 0; d.CPUAccessFlags = D3D11_CPU_ACCESS_READ; d.MiscFlags = 0;
     d.MipLevels = d.ArraySize = 1;
@@ -1611,23 +1663,8 @@ static void CaptureBackbuffer(const std::wstring& path) {
     if (FAILED(R.ctx->Map(st, 0, D3D11_MAP_READ, 0, &m))) { st->Release(); Log("shot: map failed"); return; }
     UINT w = d.Width, h = d.Height, rowBytes = (w * 3 + 3) & ~3u;
     std::string img(rowBytes * h, '\0');
-    DXGI_FORMAT f = d.Format;
-    for (UINT y = 0; y < h; ++y) {
-        const uint32_t* src = (const uint32_t*)((const uint8_t*)m.pData + (size_t)y * m.RowPitch);
-        uint8_t* dst = (uint8_t*)&img[(size_t)(h - 1 - y) * rowBytes];   // BMP rows go bottom-up
-        for (UINT x = 0; x < w; ++x) {
-            uint32_t v = src[x];
-            uint8_t r, g, b;
-            if (f == DXGI_FORMAT_R10G10B10A2_UNORM || f == DXGI_FORMAT_R10G10B10A2_TYPELESS) {
-                r = (uint8_t)((v & 0x3FF) >> 2); g = (uint8_t)(((v >> 10) & 0x3FF) >> 2); b = (uint8_t)(((v >> 20) & 0x3FF) >> 2);
-            } else if (f == DXGI_FORMAT_B8G8R8A8_UNORM || f == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB || f == DXGI_FORMAT_B8G8R8A8_TYPELESS) {
-                b = (uint8_t)v; g = (uint8_t)(v >> 8); r = (uint8_t)(v >> 16);
-            } else {   // R8G8B8A8 family
-                r = (uint8_t)v; g = (uint8_t)(v >> 8); b = (uint8_t)(v >> 16);
-            }
-            dst[x * 3] = b; dst[x * 3 + 1] = g; dst[x * 3 + 2] = r;
-        }
-    }
+    for (UINT y = 0; y < h; ++y)
+        DecodeBackbufferRow(d.Format, (const uint8_t*)m.pData + (size_t)y * m.RowPitch, w, (uint8_t*)&img[(size_t)(h - 1 - y) * rowBytes]);   // BMP rows go bottom-up
     R.ctx->Unmap(st, 0);
     st->Release();
     FILE* out = _wfopen(path.c_str(), L"wb");
@@ -1721,15 +1758,28 @@ bool RenderInstallHooks() {
     // chain alone. With any other name it adopted this throwaway swap chain as the game's ("Game created a new
     // window?!"), switched its render device to ours and the game's device was removed (887a0005) two seconds later.
     wc.lpszClassName = kDummyWindowClass;
-    RegisterClassW(&wc);
+    const bool registered = RegisterClassW(&wc) != 0;
+    if (!registered && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) { Log("render: RegisterClass failed (%lu)", GetLastError()); return false; }
     HWND hwnd = CreateWindowW(wc.lpszClassName, L"", WS_OVERLAPPEDWINDOW, 0, 0, 64, 64, nullptr, nullptr, wc.hInstance, nullptr);
+    if (!hwnd) {
+        Log("render: probe CreateWindow failed (%lu)", GetLastError());
+        if (registered) UnregisterClassW(wc.lpszClassName, wc.hInstance);
+        return false;
+    }
+    HMODULE d3d = nullptr;
+    // Every exit below releases what was acquired: the window, its class and the d3d11.dll reference.
+    auto release = [&]() {
+        DestroyWindow(hwnd);
+        if (registered) UnregisterClassW(wc.lpszClassName, wc.hInstance);
+        if (d3d) FreeLibrary(d3d);
+    };
 
     wchar_t sys[MAX_PATH];
     GetSystemDirectoryW(sys, MAX_PATH);
     wcscat(sys, L"\\d3d11.dll");
-    HMODULE d3d = LoadLibraryW(sys);
+    d3d = LoadLibraryW(sys);
     auto create = d3d ? (PFN_D3D11_CREATE_DEVICE_AND_SWAP_CHAIN)GetProcAddress(d3d, "D3D11CreateDeviceAndSwapChain") : nullptr;
-    if (!create) { Log("render: system d3d11.dll unavailable"); return false; }
+    if (!create) { Log("render: system d3d11.dll unavailable"); release(); return false; }
 
     DXGI_SWAP_CHAIN_DESC sd = {};
     sd.BufferCount = 1;
@@ -1749,7 +1799,7 @@ bool RenderInstallHooks() {
     if (FAILED(hr)) {
         hr = create(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &sd, &sc, &dev, &fl, &ctx);
     }
-    if (FAILED(hr)) { Log("render: dummy device failed 0x%08lx", hr); DestroyWindow(hwnd); return false; }
+    if (FAILED(hr)) { Log("render: dummy device failed 0x%08lx", hr); release(); return false; }
 
     void** vt = *(void***)sc;
     bool ok = PatchSlot(vt, nw_vt_swapchain_present(), (void*)hkPresent, (void**)&oPresent) &&
@@ -1763,7 +1813,7 @@ bool RenderInstallHooks() {
     ctx->Release();
     dev->Release();
     sc->Release();
-    DestroyWindow(hwnd);
+    release();
     Log("render: swapchain hooks %s (Present slot %d, Present1 slot %d, ResizeBuffers slot %d)", ok ? "installed" : "FAILED",
         nw_vt_swapchain_present(), nw_vt_swapchain_present1(), nw_vt_swapchain_resizebuffers());
     return ok;

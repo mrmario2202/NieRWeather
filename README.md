@@ -3,7 +3,7 @@
 Occasional, zone-specific weather for NieR:Automata (Steam, 2026 build 25901062), with procedural ambient sound.
 Purely visual: no gameplay changes.
 
-Version 0.7.3 makes the test automation (scripted boot and fast travel) work under Special K too (no gameplay change). Version 0.7.2 makes the mod work alongside **Special K** (see "Special K" below). Version 0.7.1 adds a one-command regression tour and devtools `key` commands (no gameplay change). Version 0.7 adds **layered snowfall** (big soft near flakes, shrinking mid flakes, fine far specks), an **Auto step
+Version 0.7.4 hardens the test tooling (interruption-safe Special K/ReShade switching, exact restore after live checks, HDR-safe screenshots; no gameplay change). Version 0.7.3 makes the test automation (scripted boot and fast travel) work under Special K too (no gameplay change). Version 0.7.2 makes the mod work alongside **Special K** (see "Special K" below). Version 0.7.1 adds a one-command regression tour and devtools `key` commands (no gameplay change). Version 0.7 adds **layered snowfall** (big soft near flakes, shrinking mid flakes, fine far specks), an **Auto step
 at the end of the F9 cycle** that returns to the natural schedule with a card, an F8 zone-preview card, a status
 card that notes an active preview, and more reliable HUD cards under rapid changes and resizing. Version 0.6 added
 the silent **F6 current-weather card**, adjustable shelter-detail sound, and fixes for scaled-depth surfaces,
@@ -205,6 +205,12 @@ Leaving the loader at `d3d11.dll` does not work with Special K (it cannot hook t
 `tools\thirdparty.ps1 -Enable SpecialK` switches to this arrangement and `-Enable None` switches back;
 `tools\check_specialk.ps1` runs the whole live check (enable, boot, `regression_tour.ps1 -Attach` with one fast
 travel, Special K log scan, normal close, restore).
+Since 0.7.4 the switch is interruption-safe: `installed.json` is replaced atomically and records the intended files before
+anything moves, a run that finds an interrupted switch rolls it back first, enabling what is already enabled does nothing,
+the script refuses while `NieRAutomata.exe` runs, and a file that cannot be restored (changed, missing or conflicting)
+keeps its manifest entry and makes the script exit non-zero. `check_specialk.ps1` snapshots the initial selection,
+`dxgi.ini`, `FAR.ini`, `ReShade.ini` and Special K's `Global` folder and restores exactly that (files it created are removed)
+in a `finally` block. `tools\check_thirdparty.ps1` tests all of this offline against a temporary fake game folder.
 
 Result with the 0.7.2 code (build/specialk/): weather contribution rain 7.7 and snow 7.1 (clear control 0.2), weather pass
 1.67 ms (rain) and 1.39 ms (snow), status/alert cards shown once, in-game `shot` capture working, fast travel to
@@ -291,7 +297,7 @@ Third-party: MinHook (BSD-2), see `src/third_party/minhook/LICENSE.txt`.
 `tools/install.ps1` rebuilds and installs only while the game is closed, keeps a rollback DLL/settings copy, preserves
 the existing INI and verifies its hash. The installation receipt is `build/install-receipt.json`.
 `tools/check.ps1 [-IncludeDevice]` runs one bounded validation pass and saves reports under `build/`.
-`tools/package.ps1` requires a clean committed checkout, rebuilds it and creates `dist/NieRWeather-0.7.3.zip` with
+`tools/package.ps1` requires a clean committed checkout, rebuilds it and creates `dist/NieRWeather-0.7.4.zip` with
 a source commit/DLL hash manifest. A passing validation fingerprint must match the current source/tests/tools;
 stale results are refused. Packages contain no personal settings, logs or saves.
 
