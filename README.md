@@ -3,7 +3,7 @@
 Occasional, zone-specific weather for NieR:Automata (Steam, 2026 build 25901062), with procedural ambient sound.
 Purely visual: no gameplay changes.
 
-Version 0.7 adds **layered snowfall** (big soft near flakes, shrinking mid flakes, fine far specks), an **Auto step
+Version 0.7.1 adds a one-command regression tour and devtools `key` commands (no gameplay change). Version 0.7 adds **layered snowfall** (big soft near flakes, shrinking mid flakes, fine far specks), an **Auto step
 at the end of the F9 cycle** that returns to the natural schedule with a card, an F8 zone-preview card, a status
 card that notes an active preview, and more reliable HUD cards under rapid changes and resizing. Version 0.6 added
 the silent **F6 current-weather card**, adjustable shelter-detail sound, and fixes for scaled-depth surfaces,
@@ -197,6 +197,20 @@ F10 also confirms Clear. These cards use your existing announcement size/positio
 `Announcements=0` disables them. Menu/story protection remains, and screenshot freeze mode hides them.
 
 
+## Regression tour
+
+`powershell -ExecutionPolicy Bypass -File tools\regression_tour.ps1 [-Zones "Desert: Camp;Forest Zone: Center"] [-Attach] [-DryRun]`
+runs one bounded live pass of the installed build (target under 10 minutes, no travel by default) and writes
+`build\regression\<timestamp>\report.json`, `report.md` and `contact_sheet.png`. The report starts with build identity
+(git commit and dirty flag, installed DLL SHA256 compared with `build\install-receipt.json`, INI SHA256 before/after) and
+has one row per step with PASS / FAIL / SKIPPED and its evidence (log line, measured number or screenshot). Steps: boot and
+world, F6 status card, the F9 cycle Rain/Storm/Snow/Clear/Auto and the F8 zone preview on/off, driven by the devtools `key f9` / `key f8` commands (same code and cards as the physical keys), card burst,
+shotdiff weather contribution, GPU weather-pass time (`-GpuThresholdMs`), optional fast travel, normal close. Each step has
+a timeout and one retry. It uses the devtools channel only (no keyboard input, no save commands, never City Ruins: Center),
+refuses to start if the game is running (unless `-Attach`), and always returns weather to Auto, closes a game it started and
+restores the INI from a preflight backup if its hash moved. Exit code 0 means no FAIL. `-DryRun` launches nothing and prints
+the plan; `tools\check_regression_tour.ps1` (part of `tools\check.ps1`) tests the plan and report offline.
+
 ## How it works
 
 - **Loading:** an EARLY plugin of the existing mod loader. The loader's CPK mounting is broken on the 2026 game build,
@@ -254,7 +268,7 @@ Third-party: MinHook (BSD-2), see `src/third_party/minhook/LICENSE.txt`.
 `tools/install.ps1` rebuilds and installs only while the game is closed, keeps a rollback DLL/settings copy, preserves
 the existing INI and verifies its hash. The installation receipt is `build/install-receipt.json`.
 `tools/check.ps1 [-IncludeDevice]` runs one bounded validation pass and saves reports under `build/`.
-`tools/package.ps1` requires a clean committed checkout, rebuilds it and creates `dist/NieRWeather-0.7.0.zip` with
+`tools/package.ps1` requires a clean committed checkout, rebuilds it and creates `dist/NieRWeather-0.7.1.zip` with
 a source commit/DLL hash manifest. A passing validation fingerprint must match the current source/tests/tools;
 stale results are refused. Packages contain no personal settings, logs or saves.
 

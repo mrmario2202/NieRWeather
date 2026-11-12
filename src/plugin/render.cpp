@@ -1340,6 +1340,23 @@ static void UpdateFootsteps(float dt) {
 }
 
 // ================================================================== per-frame update (Present)
+// What each hotkey does (index into the key table in PollHotkeys); the devtools `key` command calls the same code.
+static void HotkeyAction(int i) {
+    if (i == 0) g_weather.ForceNext();
+    if (i == 1) g_weather.ForceClear();
+    if (i == 2) { R.debugView = (R.debugView + 1) % 3; Log("debug view %d", R.debugView); }
+    if (i == 3) g_weather.CyclePreviewZone();
+    if (i == 4) g_weather.ForceStrike();
+    if (i == 5) g_weather.RequestStatus();
+}
+// devtools `key`: same action and the same Hotkeys=0 guard as a physical press (the foreground-window guard only
+// exists to ignore real keystrokes sent to other windows).
+bool RenderPressHotkey(int index) {
+    if (!g_cfg.hotkeys || index < 0 || index > 5) return false;
+    HotkeyAction(index);
+    return true;
+}
+
 static void PollHotkeys() {
     if (!g_cfg.hotkeys) return;
     HWND fg = GetForegroundWindow();
@@ -1353,12 +1370,7 @@ static void PollHotkeys() {
         bool down = (GetAsyncKeyState(keys[i]) & 0x8000) != 0;
         if (mod && down) { R.keyDown[i] = true; continue; }   // swallow: no action now, none on release either
         if (down && !R.keyDown[i]) {
-            if (i == 0) g_weather.ForceNext();
-            if (i == 1) g_weather.ForceClear();
-            if (i == 2) { R.debugView = (R.debugView + 1) % 3; Log("debug view %d", R.debugView); }
-            if (i == 3) g_weather.CyclePreviewZone();
-            if (i == 4) g_weather.ForceStrike();
-            if (i == 5) g_weather.RequestStatus();
+            HotkeyAction(i);
         }
         R.keyDown[i] = down;
     }
