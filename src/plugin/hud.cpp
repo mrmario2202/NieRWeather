@@ -104,6 +104,19 @@ static bool CreatePipeline(ID3D11Device* dev) {
     return ok;
 }
 
+// Menu-style grid: gutters are kGutter of the pitch wide, coverage averaged over 4 sub-samples per pixel.
+static constexpr float kHudGridDepth = 0.025f, kHudGridGutter = 0.33f;
+static float HudGridPitch(UINT screenH) { return fmaxf(3.f, 6.5f * screenH / 1080.f); }   // 7.7 px at 1280 high
+static float HudGridGutter(float v, float pitch) {
+    float n = 0;
+    for (int i = 0; i < 4; ++i) {
+        float f = (v + (i + .5f) * .25f) / pitch;
+        f -= floorf(f);
+        if (f < kHudGridGutter) n += 1.f;
+    }
+    return n * .25f;
+}
+
 // The panel: neutral grey-beige card (the pause menu's hue), dark accent bar on the left, a small-caps header with a square marker, a thin rule,
 // the message, and a row of small squares along the bottom edge. Drawn with GDI at the backbuffer's scale.
 static bool MakePanel(ID3D11Device* dev, UINT screenW, UINT screenH) {
@@ -181,9 +194,18 @@ static bool MakePanel(ID3D11Device* dev, UINT screenW, UINT screenH) {
     DrawTextW(dc, H.body.c_str(), -1, &br, DT_LEFT | DT_WORDBREAK | DT_NOPREFIX | DT_END_ELLIPSIS);
     GdiFlush();
     // GDI leaves alpha at 0: make the card opaque (the shader applies the panel's opacity)
+    // The game overlays its whole UI with a fine grid (measured at 2048x1280: ~7.7 px pitch, 3 px darker gutters on
+    // both axes, ~2-5% darker, passing over text too); reproduced here by baking it into the card, so it costs nothing per frame.
+    const float gp = HudGridPitch(screenH);
     uint32_t* px = (uint32_t*)bits;
     for (int y = 0; y < ph; ++y)
-        for (int x = 0; x < pw; ++x) px[y * maxW + x] |= 0xFF000000u;
+        for (int x = 0; x < pw; ++x) {
+            uint32_t c = px[y * maxW + x];
+            const float m = 1.f - kHudGridDepth * fmaxf(HudGridGutter((float)x, gp), HudGridGutter((float)y, gp));
+            const uint32_t b = (uint32_t)((c & 0xFF) * m + .5f), g = (uint32_t)(((c >> 8) & 0xFF) * m + .5f),
+                           r = (uint32_t)(((c >> 16) & 0xFF) * m + .5f);
+            px[y * maxW + x] = 0xFF000000u | (r << 16) | (g << 8) | b;
+        }
     D3D11_TEXTURE2D_DESC td = {};
     td.Width = (UINT)pw; td.Height = (UINT)ph; td.MipLevels = td.ArraySize = 1;
     td.Format = DXGI_FORMAT_B8G8R8A8_UNORM; td.SampleDesc.Count = 1;

@@ -1,4 +1,4 @@
-// NieRWeather - occasional, zone-specific weather for NieR:Automata.
+﻿// NieRWeather - occasional, zone-specific weather for NieR:Automata.
 // Loaded by nier-mod-loader (d3d11.dll) from data\mods\plugins\NieRWeather\NieRWeather.dll as an EARLY plugin.
 #include "audio_out.h"
 #include "common.h"
@@ -9,7 +9,7 @@
 #include "weather.h"
 #include <string>
 
-#define NIERWEATHER_VERSION "0.7.5"
+#define NIERWEATHER_VERSION "0.7.6"
 
 namespace nw {
 

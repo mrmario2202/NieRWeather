@@ -57,9 +57,37 @@ static void Run(ID3D11Device* dev, ID3D11DeviceContext* ctx) {
         ID3D11Texture2D* st = nullptr; Check(SUCCEEDED(dev->CreateTexture2D(&sd, nullptr, &st)), "card output staging");
         ctx->CopyResource(st, targetKeep);
         D3D11_MAPPED_SUBRESOURCE mp = {}; Check(SUCCEEDED(ctx->Map(st, 0, D3D11_MAP_READ, 0, &mp)), "map card output");
-        const UINT px0 = (UINT)(g_cfg.announcementX * 1920) + 20, py0 = (UINT)(g_cfg.announcementY * 1080) + H.ph - 12;
-        const unsigned char* q = (const unsigned char*)mp.pData + py0 * mp.RowPitch + px0 * 4;
-        const int cr = q[0], cg = q[1], cb = q[2];
+        // Mean over a flat paper area (right of the text, below the rule): the grid darkens individual pixels only.
+        const UINT cx0 = (UINT)(g_cfg.announcementX * 1920), cy0 = (UINT)(g_cfg.announcementY * 1080);
+        const int rx0 = (int)H.pw - 200, rx1 = (int)H.pw - 30, ry0 = 46, ry1 = (int)H.ph - 18;
+        double sum[3] = {0, 0, 0}, colMean[200] = {}, rowMean[100] = {};
+        for (int y = ry0; y < ry1; ++y)
+            for (int x = rx0; x < rx1; ++x) {
+                const unsigned char* q = (const unsigned char*)mp.pData + (cy0 + y) * mp.RowPitch + (cx0 + x) * 4;
+                for (int k = 0; k < 3; ++k) sum[k] += q[k];
+                colMean[x - rx0] += q[1]; rowMean[y - ry0] += q[1];
+            }
+        const double n = (double)(rx1 - rx0) * (ry1 - ry0);
+        const int cr = (int)(sum[0] / n + .5), cg = (int)(sum[1] / n + .5), cb = (int)(sum[2] / n + .5);
+        // Grid present at the expected pitch: columns inside a gutter are darker than the cell columns, and the number
+        // of gutter runs across the strip equals strip width / pitch.
+        const float gp = HudGridPitch(1080);
+        double inD = 0, outD = 0; int nIn = 0, nOut = 0, runs = 0; bool prev = false;
+        for (int x = rx0; x < rx1; ++x) {
+            const float cov = HudGridGutter((float)x, gp);
+            const double v = colMean[x - rx0] / (ry1 - ry0);
+            if (cov >= 1.f) { inD += v; ++nIn; } else if (cov <= 0.f) { outD += v; ++nOut; }
+            const bool dark = cov > .5f; if (dark && !prev) ++runs; prev = dark;
+        }
+        double inR = 0, outR = 0; int nInR = 0, nOutR = 0;
+        for (int y = ry0; y < ry1; ++y) {
+            const float cov = HudGridGutter((float)y, gp), v = (float)(rowMean[y - ry0] / (rx1 - rx0));
+            if (cov >= 1.f) { inR += v; ++nInR; } else if (cov <= 0.f) { outR += v; ++nOutR; }
+        }
+        Check(nIn > 10 && nOut > 10 && nInR > 2 && nOutR > 2, "grid sampling regions");
+        Check(outD / nOut - inD / nIn > 1.0 && outD / nOut - inD / nIn < 8, "menu grid: vertical gutters darker than cells by the expected amount");
+        Check(outR / nOutR - inR / nInR > 1.0 && outR / nOutR - inR / nInR < 8, "menu grid: horizontal gutters darker than cells");
+        Check(abs(runs - (int)((rx1 - rx0) / gp)) <= 1, "menu grid has the expected pitch");
         const double lum = 0.2126 * cr + 0.7152 * cg + 0.0722 * cb;
         ctx->Unmap(st, 0); st->Release(); targetKeep->Release();
         // Pause-menu page measured live on screen: about (133,133,125). Per-channel tolerance catches a yellow/tan tint.
