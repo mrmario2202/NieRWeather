@@ -1717,7 +1717,10 @@ bool RenderInstallHooks() {
     WNDCLASSW wc = {};
     wc.lpfnWndProc = DummyProc;
     wc.hInstance = GetModuleHandleW(nullptr);
-    wc.lpszClassName = L"NieRWeatherDummy";
+    // Special K treats a window class starting with 'D' and containing "dummy" as a hook helper and leaves its swap
+    // chain alone. With any other name it adopted this throwaway swap chain as the game's ("Game created a new
+    // window?!"), switched its render device to ours and the game's device was removed (887a0005) two seconds later.
+    wc.lpszClassName = kDummyWindowClass;
     RegisterClassW(&wc);
     HWND hwnd = CreateWindowW(wc.lpszClassName, L"", WS_OVERLAPPEDWINDOW, 0, 0, 64, 64, nullptr, nullptr, wc.hInstance, nullptr);
 

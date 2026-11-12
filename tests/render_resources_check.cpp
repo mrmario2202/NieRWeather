@@ -101,7 +101,17 @@ float2 uv=float2((id<<1)&2,id&2);return float4(uv*float2(2,-2)+float2(-1,1),0,1)
     a->Release();b->Release();one->Release();two->Release();linkage->Release();
     puts("PASS: real WARP class instances, one-to-two capture reuse, references and restored pixel colour");
 }
+// Special K adopts any swap chain whose window class it does not recognise as a hook helper; adopting our probe
+// swap chain removed the game's device. Mirror SK_Win32_IsDummyWindowClass's 'D...dummy' rule for our class.
+static void checkSpecialKDummyClass() {
+    check(SpecialKIgnoresWindowClass(kDummyWindowClass), "probe window class is ignored by Special K");
+    check(!SpecialKIgnoresWindowClass(L"NieRWeatherDummy"), "old probe class name (adopted by Special K) is rejected");
+    check(!SpecialKIgnoresWindowClass(L"NieR:Automata_MainWindow"), "game window class is not a dummy");
+    check(SpecialKIgnoresWindowClass(L"dxDUMMYwnd"), "dummy match is case-insensitive");
+}
+
 int main() {
+    checkSpecialKDummyClass();
     HMODULE dll = LoadLibraryExW(L"d3d11.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
     auto create = (decltype(&D3D11CreateDevice))GetProcAddress(dll, "D3D11CreateDevice");
     check(create != nullptr, "D3D11 available");

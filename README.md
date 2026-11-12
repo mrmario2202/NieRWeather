@@ -3,7 +3,7 @@
 Occasional, zone-specific weather for NieR:Automata (Steam, 2026 build 25901062), with procedural ambient sound.
 Purely visual: no gameplay changes.
 
-Version 0.7.1 adds a one-command regression tour and devtools `key` commands (no gameplay change). Version 0.7 adds **layered snowfall** (big soft near flakes, shrinking mid flakes, fine far specks), an **Auto step
+Version 0.7.2 makes the mod work alongside **Special K** (see "Special K" below). Version 0.7.1 adds a one-command regression tour and devtools `key` commands (no gameplay change). Version 0.7 adds **layered snowfall** (big soft near flakes, shrinking mid flakes, fine far specks), an **Auto step
 at the end of the F9 cycle** that returns to the natural schedule with a card, an F8 zone-preview card, a status
 card that notes an active preview, and more reliable HUD cards under rapid changes and resizing. Version 0.6 added
 the silent **F6 current-weather card**, adjustable shelter-detail sound, and fixes for scaled-depth surfaces,
@@ -133,8 +133,7 @@ disables both scene-reflection paths and the memory update pass, keeping the sky
 
 Resolution mods and scaling: the scene and depth buffers are recognised by aspect ratio (0.4x to 4x the window
 width), not by matching the window size. Windowless tests cover half- and double-resolution recognition and actual
-half-resolution depth selection. Special K / FAR compatibility remains unverified: both tested loader arrangements
-stalled at startup. ReShade passed matched-camera clear/drizzle comparisons and a scene/depth/audio smoke check
+half-resolution depth selection. Special K: see the Special K section. ReShade passed matched-camera clear/drizzle comparisons and a scene/depth/audio smoke check
 with the existing configuration; this does not cover arbitrary effect chains, resolutions or every weather type.
 
 The weather sound follows the game's own volume sliders: Master x Environment for rain, wind and thunder, Master x
@@ -196,6 +195,26 @@ back to the compact card, and narrow headers reduce letter spacing to keep the r
 F10 also confirms Clear. These cards use your existing announcement size/position/duration/ring settings;
 `Announcements=0` disables them. Menu/story protection remains, and screenshot freeze mode hides them.
 
+
+## Special K
+
+Tested with Special K 25.5.15.1 (the FAR plugin build that NieR Automata Mod Hub ships as `NAMH\Injectors\FAR\FAR.dll`)
+in the arrangement the Mod Hub uses: Special K as `dxgi.dll` in the game folder, the mod loader renamed from
+`d3d11.dll` to `modloader.dll`, and `dxgi.ini` importing it (`[Import.ModLoader] Filename=modloader.dll When=Early`).
+Leaving the loader at `d3d11.dll` does not work with Special K (it cannot hook the loader's exports).
+`tools\thirdparty.ps1 -Enable SpecialK` switches to this arrangement and `-Enable None` switches back;
+`tools\check_specialk.ps1` runs the whole live check (enable, boot, `regression_tour.ps1 -Attach` with one fast
+travel, Special K log scan, normal close, restore).
+
+Result with the 0.7.2 code (build/specialk/): weather contribution rain 7.7 and snow 7.1 (clear control 0.2), weather pass
+1.67 ms (rain) and 1.39 ms (snow), status/alert cards shown once, in-game `shot` capture working, fast travel to
+Desert: Camp, normal close; Special K initialised, kept its overlay context and shut down cleanly.
+0.7.1 and earlier removed the game's D3D11 device a few seconds after start-up when Special K was active (black
+screen): Special K mistook the mod's temporary hook-setup swap chain for the game's. Fixed in 0.7.2.
+Known limits: only this Special K build and its existing settings (flip model, 10-bit swap chain) were tested; Special K's
+HDR retrofit and texture-injection options beyond the installed pack were not exercised; under Special K the
+title screen is slower and the devtools `boot` macro can stop on the save menu, where one more
+`tools\nwcmd.ps1 "pad A 250" "waitworld 120"` finishes loading.
 
 ## Regression tour
 
@@ -268,7 +287,7 @@ Third-party: MinHook (BSD-2), see `src/third_party/minhook/LICENSE.txt`.
 `tools/install.ps1` rebuilds and installs only while the game is closed, keeps a rollback DLL/settings copy, preserves
 the existing INI and verifies its hash. The installation receipt is `build/install-receipt.json`.
 `tools/check.ps1 [-IncludeDevice]` runs one bounded validation pass and saves reports under `build/`.
-`tools/package.ps1` requires a clean committed checkout, rebuilds it and creates `dist/NieRWeather-0.7.1.zip` with
+`tools/package.ps1` requires a clean committed checkout, rebuilds it and creates `dist/NieRWeather-0.7.2.zip` with
 a source commit/DLL hash manifest. A passing validation fingerprint must match the current source/tests/tools;
 stale results are refused. Packages contain no personal settings, logs or saves.
 
