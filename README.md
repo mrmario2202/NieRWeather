@@ -3,7 +3,7 @@
 Occasional, zone-specific weather for NieR:Automata (Steam, 2026 build 25901062), with procedural ambient sound.
 Purely visual: no gameplay changes.
 
-Version 0.7.2 makes the mod work alongside **Special K** (see "Special K" below). Version 0.7.1 adds a one-command regression tour and devtools `key` commands (no gameplay change). Version 0.7 adds **layered snowfall** (big soft near flakes, shrinking mid flakes, fine far specks), an **Auto step
+Version 0.7.3 makes the test automation (scripted boot and fast travel) work under Special K too (no gameplay change). Version 0.7.2 makes the mod work alongside **Special K** (see "Special K" below). Version 0.7.1 adds a one-command regression tour and devtools `key` commands (no gameplay change). Version 0.7 adds **layered snowfall** (big soft near flakes, shrinking mid flakes, fine far specks), an **Auto step
 at the end of the F9 cycle** that returns to the natural schedule with a card, an F8 zone-preview card, a status
 card that notes an active preview, and more reliable HUD cards under rapid changes and resizing. Version 0.6 added
 the silent **F6 current-weather card**, adjustable shelter-detail sound, and fixes for scaled-depth surfaces,
@@ -212,9 +212,13 @@ Desert: Camp, normal close; Special K initialised, kept its overlay context and 
 0.7.1 and earlier removed the game's D3D11 device a few seconds after start-up when Special K was active (black
 screen): Special K mistook the mod's temporary hook-setup swap chain for the game's. Fixed in 0.7.2.
 Known limits: only this Special K build and its existing settings (flip model, 10-bit swap chain) were tested; Special K's
-HDR retrofit and texture-injection options beyond the installed pack were not exercised; under Special K the
-title screen is slower and the devtools `boot` macro can stop on the save menu, where one more
-`tools\nwcmd.ps1 "pad A 250" "waitworld 120"` finishes loading.
+HDR retrofit and texture-injection options beyond the installed pack were not exercised.
+
+Test automation under Special K (0.7.3): FAR's `UncapFPS` runs the game at ~120 fps and the game reads the controller
+once per frame, so menu auto-repeat (counted in frames) runs twice as fast for any controller. The devtools now press
+buttons as taps counted in the game's own controller reads and frames (`tap`), and `boot` follows the game's state
+(title loaded, attract movie, load dialog, loading) instead of a timetable; `tools\travel.ps1` checks the arrival
+against `tools\access_points.json`. Verified with and without Special K: boot unaided, Park <-> Desert: Camp.
 
 ## Regression tour
 
@@ -287,7 +291,7 @@ Third-party: MinHook (BSD-2), see `src/third_party/minhook/LICENSE.txt`.
 `tools/install.ps1` rebuilds and installs only while the game is closed, keeps a rollback DLL/settings copy, preserves
 the existing INI and verifies its hash. The installation receipt is `build/install-receipt.json`.
 `tools/check.ps1 [-IncludeDevice]` runs one bounded validation pass and saves reports under `build/`.
-`tools/package.ps1` requires a clean committed checkout, rebuilds it and creates `dist/NieRWeather-0.7.2.zip` with
+`tools/package.ps1` requires a clean committed checkout, rebuilds it and creates `dist/NieRWeather-0.7.3.zip` with
 a source commit/DLL hash manifest. A passing validation fingerprint must match the current source/tests/tools;
 stale results are refused. Packages contain no personal settings, logs or saves.
 
