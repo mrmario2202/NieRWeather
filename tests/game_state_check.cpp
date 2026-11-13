@@ -48,6 +48,30 @@ int main() {
         int32_t disp = offset - 519; memcpy(g_base + 515, &disp, 4);
         return Resolve("fixture", "48 8D 0D ? ? ? ?", 3, 4, 8);
     };
+    {   // access-point menu: fields read only when the layout check (list vtable + capacity) matches
+        std::vector<uint8_t> menu(kApDialogText + 0x200);
+        ApMenu m;
+        check(!GameReadApMenu(&m) && m.row == -1, "access-point menu unavailable before it is resolved");
+        g_apMenu = menu.data(); g_apListVtable = 0x140D038B0;
+        uint64_t vt = g_apListVtable, cap = kApListCapacityValue;
+        memcpy(&menu[kApListVtable], &vt, 8); memcpy(&menu[kApListCapacity], &cap, 8);
+        int32_t st = 2, row = 1, ts = 2, tr = 14;
+        memcpy(&menu[kApState], &st, 4); memcpy(&menu[kApRow], &row, 4);
+        memcpy(&menu[kApTransportState], &ts, 4); memcpy(&menu[kApTransportRow], &tr, 4);
+        const char* text = "Move to Flooded City: Coast?";
+        for (size_t i = 0; text[i]; ++i) { uint16_t w = (uint8_t)text[i]; memcpy(&menu[kApDialogText + 2 * i], &w, 2); }
+        check(GameReadApMenu(&m) && m.state == 2 && m.row == 1 && m.transportState == 2 && m.transportRow == 14 &&
+              !strcmp(m.dialog, text), "access-point menu fields and confirmation text read");
+        uint16_t accent = 0x2019; memcpy(&menu[kApDialogText + 2 * 8], &accent, 2);
+        check(GameReadApMenu(&m) && m.dialog[8] == '?', "non-ASCII confirmation characters cannot match a name");
+        cap = 0x95; memcpy(&menu[kApListCapacity], &cap, 8);
+        check(!GameReadApMenu(&m) && m.row == -1, "layout check: wrong list capacity refuses");
+        cap = kApListCapacityValue; memcpy(&menu[kApListCapacity], &cap, 8); vt += 8; memcpy(&menu[kApListVtable], &vt, 8);
+        check(!GameReadApMenu(&m), "layout check: wrong list vtable refuses");
+        g_apMenu = (const uint8_t*)1;
+        check(!GameReadApMenu(&m), "unmapped access-point menu fails SafeRead cleanly");
+        g_apMenu = nullptr; g_apListVtable = 0;
+    }
     check(target(1024) == g_base + 1024, "in-module resolved span accepted");
     check(target(4095) == nullptr && target(5000) == nullptr && target(-100) == nullptr,
           "resolved target spans cannot escape module bounds");

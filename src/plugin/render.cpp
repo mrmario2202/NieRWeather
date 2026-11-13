@@ -1450,6 +1450,7 @@ static void FrameUpdate() {
                 Log("audio -> %s intensity %.2f fade %.0fs", wxa::weatherName(R.wo.audioType), R.wo.audioIntensity, R.wo.audioFade);
         }
         s->setMasterGain(g_cfg.volume * R.gameEnvGain);
+        s->setZoneGain(ZoneWeatherGain(R.wo.zone, g_cfg.zoneWeatherGain));
         s->setShelterDetailGain(g_cfg.shelterDetailVolume);
         s->setDuck(R.wo.audioDuck, R.wo.audioDuck > 0.5f ? 0.3f : 1.5f);
         s->setMuffle(1.f - R.openness, 1.0f);

@@ -19,4 +19,12 @@ void AudioSetFootstepGain(float g);   // user volume * footstep volume
 void AudioPlayAlert(float gain);      // trigger ring; does not override the enabled flag (any thread)
 void AudioSetAlertGain(float gain, bool enabled); // per-frame live ring gain/disable; disabling cancels, not pauses
 
+// Mod-only dump of the final mix (what is sent to the device) to a WAV: float32, stereo, 48 kHz.
+// name is a bare file name written under <plugin dir>\audiodump\ (else %TEMP%\NieRWeather\audiodump\).
+// Refused: bad name, non-positive maxSeconds (capped at 120), or a dump already active.
+bool AudioDumpStart(const wchar_t* name, float maxSeconds);
+void AudioDumpStop();     // blocks until the file is finalised
+bool AudioDumpActive();   // true until the file is finalised (also after auto-stop)
+uint32_t AudioDumpError(); // Win32 error that aborted the most recent dump (write failure); 0 = none
+
 }  // namespace nw

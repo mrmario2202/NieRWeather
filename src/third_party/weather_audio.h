@@ -64,6 +64,9 @@ public:
     void setMuffle(float amount, float seconds = 1.0f);
     // Nearby roof taps/eaves only: 0..2, default 1. Smoothed (~80 ms), independent of distant weather.
     void setShelterDetailGain(float linear);
+    // Per-zone weather bed gain (linear, 0.25..4, default 1). Applied to the distant weather only (not the
+    // shelter taps) on top of master/duck/muffle; glides with time constant `seconds` (no steps on zone change).
+    void setZoneGain(float linear, float seconds = 1.5f);
     // Thunder roll now (debug / scripted). distance01: 0 = close crack, 1 = very distant rumble.
     // Ignored while both thunder voices are busy (never cuts a roll short).
     // pan: -1 = left .. +1 = right (where the strike is); NaN = random
@@ -182,7 +185,7 @@ private:
     std::atomic<uint64_t> cmd_;        // [63:40] serial, [39:32] weather, [31:16] intensity q16, [15:0] fade 0.1 s
     std::atomic<uint32_t> serial_;
     std::atomic<float> fadeSec_;
-    std::atomic<float> duckTarget_, duckTau_, master_, muffleTarget_, muffleTau_, shelterDetailTarget_;
+    std::atomic<float> duckTarget_, duckTau_, master_, muffleTarget_, muffleTau_, shelterDetailTarget_, zoneTarget_, zoneTau_;
     std::atomic<uint32_t> thunderReq_;
     std::atomic<float> thunderDist_;
     std::atomic<float> thunderPan_;
@@ -190,7 +193,7 @@ private:
 
     // smoothing / output stage
     double duck_; // float stalls before full mute at ordinary/slow smoothing time constants
-    float gain_, muffle_, lim_;
+    float gain_, muffle_, lim_, zoneGain_;
     double shelterDetail_; // persistent precision permits exact zero/default after smooth live changes
     Svf mufL_, mufR_;
     float dcxL_, dcyL_, dcxR_, dcyR_;

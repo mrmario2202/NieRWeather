@@ -23,6 +23,15 @@ int ZoneFromName(const char* name);  // case-insensitive, -1 if unknown
 // Zone from world XZ position (grid built from the game's own area-script volumes).
 int ZoneAt(float x, float z);
 
+// Built-in weather-bed gain per zone in dB (the zone's music/ambience masks quiet rain): Amusement Park +3, others 0.
+inline float ZoneWeatherGainDb(int zone) { return zone == Zone_AmusementPark ? 3.0f : 0.0f; }
+// Linear gain for WeatherSynth::setZoneGain. scale 0 disables (1.0), 1 = built-in table, up to 2 doubles the dB.
+inline float ZoneWeatherGain(int zone, float scale) {
+    if (!(scale > 0.f)) return 1.0f;
+    if (scale > 2.f) scale = 2.f;
+    return std::pow(10.0f, ZoneWeatherGainDb(zone) * scale / 20.0f);
+}
+
 enum class Precip : int { None = 0, Rain = 1, Snow = 2, Sand = 3 };
 
 // A complete weather look. Everything blends linearly between looks.

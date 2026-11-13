@@ -213,6 +213,19 @@ static void Run() {
     Load("[General]\nShelterDetailVolume=0.25 ; quiet cover\n");
     Check(g_cfg.shelterDetailVolume==.25f,"shelter detail decimal and inline comment");
 
+    Load("");
+    Check(g_cfg.zoneWeatherGain==1.f,"existing INI without ZoneWeatherGain keeps the built-in zone gain");
+    for(const char* value : {"", " ; missing", "garbage", "nan", "inf", "1,5"}) {
+        Load(std::string("[General]\nZoneWeatherGain=")+value+"\n");
+        Check(g_cfg.zoneWeatherGain==1.f,"invalid ZoneWeatherGain uses default");
+    }
+    Load("[General]\nZoneWeatherGain=-1\n");
+    Check(g_cfg.zoneWeatherGain==0.f,"ZoneWeatherGain lower bound disables");
+    Load("[General]\nZoneWeatherGain=5\n");
+    Check(g_cfg.zoneWeatherGain==2.f,"ZoneWeatherGain upper bound");
+    Load("[General]\nZoneWeatherGain=0.5 ; half\n");
+    Check(g_cfg.zoneWeatherGain==.5f,"ZoneWeatherGain decimal and inline comment");
+
     // Always exercise a comma C++ locale; also try installed comma C locales.
     const std::locale original = std::locale();
     std::locale::global(std::locale(original, new CommaDecimal));

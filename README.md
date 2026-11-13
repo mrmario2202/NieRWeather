@@ -3,7 +3,7 @@
 Occasional, zone-specific weather for NieR:Automata (Steam, 2026 build 25901062), with procedural ambient sound.
 Purely visual: no gameplay changes.
 
-Version 0.7.7 removes the colour fringes from the weather card's text (greyscale smoothing, like the menu). Version 0.7.6 adds the game menu's fine grid overlay to the weather card. Version 0.7.5 recolours the weather card to match the pause menu (neutral grey-beige, opaque, instead of yellowish). Version 0.7.4 hardens the test tooling (interruption-safe Special K/ReShade switching, exact restore after live checks, HDR-safe screenshots; no gameplay change). Version 0.7.3 makes the test automation (scripted boot and fast travel) work under Special K too (no gameplay change). Version 0.7.2 makes the mod work alongside **Special K** (see "Special K" below). Version 0.7.1 adds a one-command regression tour and devtools `key` commands (no gameplay change). Version 0.7 adds **layered snowfall** (big soft near flakes, shrinking mid flakes, fine far specks), an **Auto step
+Version 0.8.0 mixes the weather sound differently (snow louder, rain with more body, per-zone gain via `[General] ZoneWeatherGain`), makes the weather card grid crisp at small sizes, and adds test-only devtools commands (no gameplay change in normal use). Version 0.7.7 removes the colour fringes from the weather card's text (greyscale smoothing, like the menu). Version 0.7.6 adds the game menu's fine grid overlay to the weather card. Version 0.7.5 recolours the weather card to match the pause menu (neutral grey-beige, opaque, instead of yellowish). Version 0.7.4 hardens the test tooling (interruption-safe Special K/ReShade switching, exact restore after live checks, HDR-safe screenshots; no gameplay change). Version 0.7.3 makes the test automation (scripted boot and fast travel) work under Special K too (no gameplay change). Version 0.7.2 makes the mod work alongside **Special K** (see "Special K" below). Version 0.7.1 adds a one-command regression tour and devtools `key` commands (no gameplay change). Version 0.7 adds **layered snowfall** (big soft near flakes, shrinking mid flakes, fine far specks), an **Auto step
 at the end of the F9 cycle** that returns to the natural schedule with a card, an F8 zone-preview card, a status
 card that notes an active preview, and more reliable HUD cards under rapid changes and resizing. Version 0.6 added
 the silent **F6 current-weather card**, adjustable shelter-detail sound, and fixes for scaled-depth surfaces,
@@ -86,6 +86,8 @@ See [regional settings](docs/REGIONAL-WEATHER-DRAFT.md) and [a mergeable example
 `LifecycleAnnouncementSound=1` enables them. The cooldown defaults to 60 seconds (10-3600); short events may omit
 a follow-up. Hidden endings are discarded, and cleared cards mention lingering snow or wet ground. Defaults
 retain start-only alerts.
+
+`[General] ZoneWeatherGain=1.0` scales the built-in per-zone weather-bed gain table (currently the Amusement Park bed is +3 dB; 0-2, 0 turns the table off, 1 = as built). Changes ramp smoothly.
 
 `[General] ShelterDetailVolume=1.0` adjusts only nearby roof taps and eaves drips (0-2). Zero removes those
 local details while retaining distant muffled weather. Changes ramp smoothly; the default preserves the original
@@ -279,7 +281,11 @@ the plan; `tools\check_regression_tour.ps1` (part of `tools\check.ps1`) tests th
   positions in `tools/access_points.json`). The virtual controller only appears once a pad command has been used.
   `tools/playtest_regional.ps1` runs a bounded natural Desert-snow lifecycle check, rain reload and disabled-zone
   check, closes normally and restores the original INI/state in `finally`. It loads slot 1 without saving.
-  `status` reports current weather, wetness/snow, depth/openness and audio recovery generation immediately.
+  Verified fast travel: `travel <row> [destination]` is built from `untilmenu`, `apselect`, `tselect <row> [destination]`, `apback`, `apmenu` (logs the menu state) and `abort <text>`; every A is sent only after reading the access-point menu state from the game (Transport only on cursor row 1 in state 2, the row only when the list cursor reads it, Yes only when the confirmation text reads `Move to <destination>?`), otherwise the menu is closed with B and the batch aborts. `audiodump start <name> [seconds]` / `audiodump stop` / `audiodump status` write the mod's own final mix (no game audio) to `audiodump\<name>.wav` next to the DLL (float32 stereo 48 kHz, default 15 s, max 120 s); `tools\check_audio_dump.ps1` tests it offline. `status` reports current weather, wetness/snow, depth/openness and audio recovery generation immediately.
+  `dbgflag <dbg|dbstp|dbdisp> <hex index> <on|off>` holds a game debug flag on (re-applied every frame; `dbgflag list` /
+  `dbgflag clear`; all released at exit; max 8 held), `noenemy on|off` = enemy freeze (DBSTP 2) + player no damage (DBG 0x30)
+  for the two enemy-heavy access points (`needsNoEnemy` in `tools/access_points.json`), and `apnoenemy on|off|status` patches 4 bytes of game code (RVA 0x5F7497, known build and 18-byte signature only; `noenemy` applies it too; restored at exit) so access points ignore nearby enemies, and `bgmvol <0..1>|restore` writes the
+  BGM option float without saving settings (restored at exit). Findings: `docs\RE-ENEMY-DISABLE.md`. `audiodump status|stop` append ` error=<n>` after a failed dump write.
   `audiofault` exercises recovery without resetting weather. Failed commands stop the batch immediately; the sender
   correlates each batch with unique markers. Screenshots use simple names and are acknowledged one frame at a time.
   `profile 240` collects a bounded weather-pass GPU timing sample. `nwcmd.ps1 -CancelPending` preempts old queued
@@ -297,7 +303,7 @@ Third-party: MinHook (BSD-2), see `src/third_party/minhook/LICENSE.txt`.
 `tools/install.ps1` rebuilds and installs only while the game is closed, keeps a rollback DLL/settings copy, preserves
 the existing INI and verifies its hash. The installation receipt is `build/install-receipt.json`.
 `tools/check.ps1 [-IncludeDevice]` runs one bounded validation pass and saves reports under `build/`.
-`tools/package.ps1` requires a clean committed checkout, rebuilds it and creates `dist/NieRWeather-0.7.7.zip` with
+`tools/package.ps1` requires a clean committed checkout, rebuilds it and creates `dist/NieRWeather-0.8.0.zip` with
 a source commit/DLL hash manifest. A passing validation fingerprint must match the current source/tests/tools;
 stale results are refused. Packages contain no personal settings, logs or saves.
 

@@ -233,8 +233,8 @@ void WeatherSynth::presetFor(Weather w, float intensity, float* p) const {
 
     switch (w) {
     case Weather::LightRain:
-        set(BedGain, -8); set(BedHP, 700); set(BedLP, 7500); set(BedMod, 0.25f); set(BedGust, 0.1f);
-        set(DropRate, 140); set(DropGain, -8); set(DropFLo, 1800); set(DropFHi, 7500); set(DropRing, 0.0025f);
+        set(BedGain, -9); set(BedHP, 700); set(BedLP, 7500); set(BedMod, 0.25f); set(BedGust, 0.1f);
+        set(DropRate, 140); set(DropGain, -5); set(DropFLo, 600); set(DropFHi, 7500); set(DropRing, 0.0025f);
         set(DropBubble, 0.12f);
         set(DripRate, 0.5f); set(DripGain, -14);
         set(WindGain, -20); set(WindFreq, 380); set(WindQ, 0.8f); set(WindGust, 0.6f); set(WindGustRate, 0.1f);
@@ -281,15 +281,15 @@ void WeatherSynth::presetFor(Weather w, float intensity, float* p) const {
         break;
     case Weather::NightDrizzle:
         set(BedGain, -15); set(BedHP, 1100); set(BedLP, 7000); set(BedMod, 0.2f);
-        set(DropRate, 60); set(DropGain, -13); set(DropFLo, 2600); set(DropFHi, 8500); set(DropRing, 0.012f);
+        set(DropRate, 60); set(DropGain, -11); set(DropFLo, 800); set(DropFHi, 8500); set(DropRing, 0.012f);
         set(DropBubble, 0.08f);
         set(DripRate, 0.5f); set(DripGain, -16);
         set(WindGain, -25); set(WindFreq, 330); set(WindQ, 0.7f); set(WindGust, 0.5f); set(WindGustRate, 0.06f);
         break;
     case Weather::Snow:
-        set(BedGain, -24); set(BedHP, 3000); set(BedLP, 9000); set(BedMod, 0.3f); set(BedGust, 0.5f);
-        set(WindGain, -14); set(WindFreq, 300); set(WindQ, 0.55f); set(WindGust, 0.45f); set(WindGustRate, 0.05f);
-        set(WindLow, -26);
+        set(BedGain, -17); set(BedHP, 3000); set(BedLP, 11000); set(BedMod, 0.3f); set(BedGust, 0.7f);
+        set(WindGain, -11.5f); set(WindFreq, 300); set(WindQ, 0.55f); set(WindGust, 0.45f); set(WindGustRate, 0.05f);
+        set(WindLow, -23);
         break;
     case Weather::Overcast:
         set(WindGain, -18); set(WindFreq, 260); set(WindQ, 0.6f); set(WindGust, 0.5f); set(WindGustRate, 0.05f);
@@ -325,6 +325,8 @@ WeatherSynth::WeatherSynth(float sampleRate, uint32_t seed) {
     muffleTarget_.store(0.0f);
     muffleTau_.store(1.0f);
     shelterDetailTarget_.store(1.f);
+    zoneTarget_.store(1.f);
+    zoneTau_.store(1.5f);
     thunderReq_.store(0);
     thunderDist_.store(0.85f);
     thunderPan_.store(NAN);
@@ -373,6 +375,7 @@ void WeatherSynth::reset() {
     gain_ = master_.load();
     muffle_ = muffleTarget_.load();
     shelterDetail_ = shelterDetailTarget_.load();
+    zoneGain_ = zoneTarget_.load();
     lim_ = 1.0f;
     rng_.s = keep ? keep : 0x9E3779B9u;
 }
@@ -399,6 +402,10 @@ void WeatherSynth::setMuffle(float amount, float seconds) {
 }
 void WeatherSynth::setShelterDetailGain(float g) {
     shelterDetailTarget_.store(std::isfinite(g) ? clampf(g, 0.f, 2.f) : 1.f);
+}
+void WeatherSynth::setZoneGain(float g, float seconds) {
+    zoneTau_.store(clampf(std::isfinite(seconds) ? seconds : 1.5f, 0.01f, 30.0f));
+    zoneTarget_.store(std::isfinite(g) ? clampf(g, 0.25f, 4.0f) : 1.0f);
 }
 void WeatherSynth::triggerThunder(float d, float pan) {
     thunderDist_.store(clampf(d, 0.0f, 1.0f));
@@ -541,6 +548,8 @@ void WeatherSynth::processChunk(float* out, int n) {
     const float detailTarget = shelterDetailTarget_.load(std::memory_order_relaxed);
     const double detailC = 1.0 - std::exp(-1.0 / (0.08 * fs));
     const float gC = 1.0f - std::exp(-1.0f / (0.08f * fs));
+    const float zTarget = zoneTarget_.load(std::memory_order_relaxed);
+    const float zC = 1.0f - std::exp(-1.0f / (zoneTau_.load(std::memory_order_relaxed) * fs));
     const float dC = 1.0f - std::exp(-1.0f / (duckTau_.load(std::memory_order_relaxed) * fs));
 
     bool thunderOn = false;
@@ -554,7 +563,7 @@ void WeatherSynth::processChunk(float* out, int n) {
 
     // Fully muted (paused, ducked to 0, master 0): skip synthesis; fades keep advancing in render().
     if (gain_ * (1.0f - duck_) < 1e-6f && gTarget * (1.0f - dTarget) < 1e-6f) {
-        gain_ = gTarget; duck_ = dTarget; shelterDetail_ = detailTarget;
+        gain_ = gTarget; duck_ = dTarget; shelterDetail_ = detailTarget; zoneGain_ = zTarget;
         // A roll/delayed impact that becomes inaudible belongs to the past.
         // Do not freeze it through a cutscene/menu and replay it when sound returns.
         if (tails) {
@@ -566,6 +575,7 @@ void WeatherSynth::processChunk(float* out, int n) {
         return;
     }
     if (!anyLayer && !tails) {
+        zoneGain_ = zTarget;
         for (int i = 0; i < n; ++i) {
             gain_ += (gTarget - gain_) * gC; duck_ += (dTarget - duck_) * dC;
             shelterDetail_ += (detailTarget - shelterDetail_) * detailC;
@@ -774,7 +784,8 @@ void WeatherSynth::processChunk(float* out, int n) {
         duck_ += (dTarget - duck_) * dC;
         // Float smoothing can stall just short of full duck, leaking quiet rain in menus.
         if (dTarget == 1.f && duck_ > 0.9999f) duck_ = 1.f;
-        float g = gain_ * (1.0f - duck_) * mufGain;
+        zoneGain_ += (zTarget - zoneGain_) * zC;
+        float g = gain_ * (1.0f - duck_) * mufGain * zoneGain_;
         float yl = L[i] - dcxL_ + Rdc * dcyL_; dcxL_ = L[i]; dcyL_ = yl;
         float yr = R[i] - dcxR_ + Rdc * dcyR_; dcxR_ = R[i]; dcyR_ = yr;
         shelterDetail_ += (detailTarget - shelterDetail_) * detailC;

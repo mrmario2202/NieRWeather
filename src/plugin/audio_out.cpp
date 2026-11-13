@@ -5,6 +5,8 @@
 #include <atomic>
 #include <thread>
 #include <cstring>
+#include <mutex>
+#include <string>
 
 namespace nw {
 
@@ -172,11 +174,208 @@ static void DiscardTransientAudio() {
     g_transientDiscardCount.fetch_add(1);
 }
 
+// ---- mod-only audio dump: taps the final mix (post synth/footsteps/alert/ProtectMix) into a WAV.
+// Audio worker is the single producer (lock-free SPSC ring, no I/O or allocation); a writer thread drains.
+// Format: IEEE float32, 2 ch, 48 kHz, 56-byte header (fmt + fact + data).
+static constexpr uint64_t kDumpRing = 1u << 18;   // floats (~2.7 s), power of two
+static constexpr float kDumpMaxSeconds = 120.f;
+static float g_dumpRing[kDumpRing];
+static std::atomic<bool> g_dumpRec{false};        // producer may tap
+static std::atomic<bool> g_dumpBusy{false};       // writer thread alive / file open
+static std::atomic<uint64_t> g_dumpWr{0}, g_dumpRd{0}, g_dumpTapped{0}, g_dumpDropped{0};
+static std::atomic<uint64_t> g_dumpLimitFrames{0};
+static std::atomic<bool> g_dumpInTap{false};      // producer is inside DumpTap (stop/restart handshake)
+static std::atomic<bool> g_dumpGo{false};         // writer may start once Start has fully set up
+static std::atomic<uint32_t> g_dumpError{0};      // Win32 error of the last dump's write failure (0 = none)
+static std::mutex g_dumpMutex;
+static std::wstring g_dumpPath;
+
+// Wait-free for the producer; the stopper/writer wait for g_dumpInTap to clear (seq_cst Dekker pairing
+// with g_dumpRec: a tap that raises InTap then still sees Rec==true is fully visible to the writer).
+static void DumpTap(const float* s, uint32_t frames) {
+    if (!g_dumpRec.load()) return;
+    g_dumpInTap.store(true);
+    if (!g_dumpRec.load()) { g_dumpInTap.store(false); return; }
+    uint64_t done = g_dumpTapped.load(std::memory_order_relaxed);
+    uint64_t n = frames;
+    bool last = false;
+    const uint64_t limit = g_dumpLimitFrames.load(std::memory_order_relaxed);
+    if (done + n >= limit) { n = limit > done ? limit - done : 0; last = true; }
+    const uint64_t floats = n * 2, wr = g_dumpWr.load(std::memory_order_relaxed);
+    if (kDumpRing - (wr - g_dumpRd.load(std::memory_order_acquire)) < floats) {
+        g_dumpDropped.fetch_add(n, std::memory_order_relaxed);
+    } else {
+        for (uint64_t i = 0; i < floats; ++i) g_dumpRing[(wr + i) & (kDumpRing - 1)] = s[i];
+        g_dumpWr.store(wr + floats, std::memory_order_release);
+    }
+    g_dumpTapped.store(done + n, std::memory_order_relaxed);
+    if (last) g_dumpRec.store(false);
+    g_dumpInTap.store(false);
+}
+
+static bool WaitTapIdle(DWORD ms) {
+    ULONGLONG end = GetTickCount64() + ms;
+    while (g_dumpInTap.load()) {
+        if (GetTickCount64() >= end) return false;
+        Sleep(1);
+    }
+    return true;
+}
+
+static void DumpHeader(HANDLE h, uint64_t frames) {
+    uint32_t bytes = (uint32_t)(frames * 8), hdr[14];
+    auto tag = [&](int i, const char* t) { memcpy(&hdr[i], t, 4); };
+    tag(0, "RIFF"); hdr[1] = 48 + bytes; tag(2, "WAVE");
+    tag(3, "fmt "); hdr[4] = 16;
+    hdr[5] = 3 | (2u << 16);                 // IEEE float, 2 channels
+    hdr[6] = kRate; hdr[7] = kRate * 8;
+    hdr[8] = 8 | (32u << 16);                // block align, bits
+    tag(9, "fact"); hdr[10] = 4; hdr[11] = (uint32_t)frames;
+    tag(12, "data"); hdr[13] = bytes;
+    LARGE_INTEGER zero = {}, cur = {};
+    SetFilePointerEx(h, zero, &cur, FILE_CURRENT);
+    SetFilePointerEx(h, zero, nullptr, FILE_BEGIN);
+    DWORD w; WriteFile(h, hdr, sizeof hdr, &w, nullptr);
+    if (cur.QuadPart > 0) SetFilePointerEx(h, cur, nullptr, FILE_BEGIN);
+}
+
+static void DumpWriter(HANDLE h) {
+    while (!g_dumpGo.load(std::memory_order_acquire)) Sleep(1);
+    uint64_t frames = 0, bytesOut = 0, lastHdr = GetTickCount64();
+    static float chunk[4096];
+    bool failed = false;
+    for (;;) {
+        bool rec = g_dumpRec.load(), tapping = g_dumpInTap.load();
+        uint64_t rd = g_dumpRd.load(std::memory_order_relaxed), wr = g_dumpWr.load(std::memory_order_acquire);
+        if (wr == rd) {
+            if (!rec) {
+                if (!tapping) break;
+                if (!WaitTapIdle(200)) break; // wedged producer: give up rather than hang stop
+                continue;                     // re-read the ring: the in-flight tap may have published
+            }
+            if (GetTickCount64() - lastHdr >= 1000) { DumpHeader(h, frames); lastHdr = GetTickCount64(); }
+            Sleep(10);
+            continue;
+        }
+        uint64_t n = wr - rd; if (n > 4096) n = 4096;
+        for (uint64_t i = 0; i < n; ++i) chunk[i] = g_dumpRing[(rd + i) & (kDumpRing - 1)];
+        const char* p = (const char*)chunk;
+        DWORD left = (DWORD)(n * 4);
+        while (left) {
+            DWORD w = 0;
+            if (!WriteFile(h, p, left, &w, nullptr) || w == 0) { g_dumpError.store(GetLastError() ? GetLastError() : ERROR_WRITE_FAULT); failed = true; break; }
+            p += w; left -= w; bytesOut += w;
+        }
+        if (failed) break;
+        frames = bytesOut / 8;
+        g_dumpRd.store(rd + n, std::memory_order_release);
+    }
+    if (failed) {
+        g_dumpRec.store(false);
+        WaitTapIdle(200);
+        frames = bytesOut / 8;
+        LARGE_INTEGER endPos = {}; endPos.QuadPart = 56 + (LONGLONG)(frames * 8);
+        if (SetFilePointerEx(h, endPos, nullptr, FILE_BEGIN)) SetEndOfFile(h);
+        Log("audio: dump FAILED (error %lu) %ls", (unsigned long)g_dumpError.load(), g_dumpPath.c_str());
+    }
+    DumpHeader(h, frames);
+    CloseHandle(h);
+    Log("audio: dump finished %ls frames=%llu dropped=%llu", g_dumpPath.c_str(),
+        (unsigned long long)frames, (unsigned long long)g_dumpDropped.load());
+    g_dumpBusy.store(false, std::memory_order_release);
+}
+
+static DWORD WINAPI DumpWriterThread(LPVOID h) { DumpWriter((HANDLE)h); return 0; }
+
+static bool DumpNameOk(const wchar_t* n) {
+    if (!n) return false;
+    size_t len = wcslen(n);
+    if (len == 0 || len > 64 || wcsstr(n, L"..") || n[0] == L'.') return false;
+    for (size_t i = 0; i < len; ++i) {
+        wchar_t c = n[i];
+        if (!((c >= L'a' && c <= L'z') || (c >= L'A' && c <= L'Z') || (c >= L'0' && c <= L'9') || c == L'_' || c == L'-' || c == L'.'))
+            return false; // rejects separators, drive colons, spaces, wildcards
+    }
+    return true;
+}
+
+// Directory of the module containing this code (the plugin DLL; same as PluginDir()). Tests may set an override.
+static std::wstring g_dumpDirOverride;
+static std::wstring DumpBaseDir() {
+    if (!g_dumpDirOverride.empty()) return g_dumpDirOverride;
+    HMODULE m = nullptr;
+    wchar_t path[MAX_PATH] = {};
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCWSTR)&DumpBaseDir, &m) ||
+        !GetModuleFileNameW(m, path, MAX_PATH)) return L"";
+    std::wstring d = path;
+    return d.substr(0, d.find_last_of(L"\\/") + 1);
+}
+
+bool AudioDumpActive() { return g_dumpBusy.load(std::memory_order_acquire); }
+uint32_t AudioDumpError() { return g_dumpError.load(std::memory_order_acquire); }
+
+// name: bare file name ([A-Za-z0-9_.-], <=64, no ".."); ".wav" appended if missing. Written to
+// <plugin dir>\audiodump\ (falls back to %TEMP%\NieRWeather\audiodump\).
+bool AudioDumpStart(const wchar_t* name, float maxSeconds) {
+    if (!DumpNameOk(name) || !std::isfinite(maxSeconds) || maxSeconds <= 0.f) return false;
+    if (maxSeconds > kDumpMaxSeconds) maxSeconds = kDumpMaxSeconds;
+    std::lock_guard<std::mutex> lock(g_dumpMutex);
+    if (g_dumpBusy.load(std::memory_order_acquire)) return false;
+    if (!WaitTapIdle(200)) return false; // previous session's tap still in flight
+    std::wstring file = name;
+    if (file.size() < 4 || _wcsicmp(file.c_str() + file.size() - 4, L".wav") != 0) file += L".wav";
+    std::wstring bases[2] = { DumpBaseDir(), L"" };
+    wchar_t tmp[MAX_PATH + 1] = {};
+    if (GetTempPathW(MAX_PATH, tmp)) {
+        bases[1] = std::wstring(tmp) + L"NieRWeather\\";
+        CreateDirectoryW(bases[1].c_str(), nullptr);
+    }
+    HANDLE h = INVALID_HANDLE_VALUE;
+    for (auto& b : bases) {
+        if (b.empty()) continue;
+        std::wstring d = b + L"audiodump\\";
+        CreateDirectoryW(d.c_str(), nullptr);
+        h = CreateFileW((d + file).c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (h != INVALID_HANDLE_VALUE) { g_dumpPath = d + file; break; }
+    }
+    if (h == INVALID_HANDLE_VALUE) return false;
+    DumpHeader(h, 0);
+    LARGE_INTEGER end = {}; end.QuadPart = 56;
+    SetFilePointerEx(h, end, nullptr, FILE_BEGIN);
+    g_dumpWr.store(0); g_dumpRd.store(0); g_dumpTapped.store(0); g_dumpDropped.store(0);
+    g_dumpError.store(0); g_dumpGo.store(false);
+    uint64_t limit = (uint64_t)(maxSeconds * kRate);
+    g_dumpLimitFrames.store(limit == 0 ? 1 : limit);
+    g_dumpBusy.store(true, std::memory_order_release);
+    // Exceptions are disabled in this build, so std::thread cannot report failure; CreateThread can.
+    HANDLE th = CreateThread(nullptr, 0, DumpWriterThread, h, 0, nullptr);
+    if (th) CloseHandle(th); // detached: process-lifetime safe, never joined
+    else {
+        CloseHandle(h);
+        g_dumpRec.store(false);
+        g_dumpBusy.store(false, std::memory_order_release);
+        Log("audio: dump start failed (could not create writer thread)");
+        return false;
+    }
+    g_dumpRec.store(true);                                  // publish recording only after setup succeeded
+    g_dumpGo.store(true, std::memory_order_release);
+    Log("audio: dump started %ls max=%.1fs", g_dumpPath.c_str(), maxSeconds);
+    return true;
+}
+
+void AudioDumpStop() {
+    std::lock_guard<std::mutex> lock(g_dumpMutex);
+    g_dumpRec.store(false);
+    WaitTapIdle(200); // bounded: the audio thread never blocks, we wait for it
+    while (g_dumpBusy.load(std::memory_order_acquire)) Sleep(5);
+}
+
 static HRESULT Submit(int i) {
     g_synth->render(g_buf[i], kFrames);
     MixFootsteps(g_buf[i], kFrames);
     MixAlert(g_buf[i], kFrames);
     ProtectMix(g_buf[i], kFrames * 2);
+    DumpTap(g_buf[i], kFrames);
     XAUDIO2_BUFFER b = {};
     b.AudioBytes = kFrames * 2 * sizeof(float);
     b.pAudioData = (const BYTE*)g_buf[i];
@@ -297,6 +496,7 @@ bool AudioInit() { return InitAudio(nullptr); }
 
 void AudioShutdown() {
     g_run.store(false);
+    g_dumpRec.store(false); // writer thread finalises the WAV on its own
     if (g_bufferEvent) SetEvent(g_bufferEvent);
     // Async only: the worker releases its own resources. Process termination
     // can kill other threads before DllMain runs, so never join/wait here.

@@ -18,6 +18,7 @@ struct Config {
     bool enabled = true;
     bool persistWeather = true;  // separate mod checkpoint; never writes game saves
     float volume = 0.8f;          // 0..2
+    float zoneWeatherGain = 1.f;     // 0..2 scale of the built-in per-zone weather gain table (0 off); missing key = 1
     float shelterDetailVolume = 1.f; // 0..2, nearby roof taps/eaves only; distant weather remains
     DrawMode drawMode = DrawMode::Auto;
     bool hotkeys = true;          // F9 cycle forced weather, F10 clear, F11 debug view

@@ -1,4 +1,7 @@
 #include "../src/third_party/weather_audio.h"
+#include "../src/plugin/zones.h"
+#include <complex>
+#include <cstring>
 #include <cstdio>
 #include <cstdlib>
 #include <cmath>
@@ -95,8 +98,161 @@ static void shelterDetailChecks() {
     require(boosted.idle() && render(boosted,1.f)==0,"boosted shelter detail clears and drains normally");
 }
 
+// ---------------------------------------------------------------- mix evidence (ticket A)
+static const double kPiD = 3.14159265358979323846;
+struct Metrics { double rmsDb, bandDb, hfShare, above300Db; };  // broadband RMS dBFS, 800-2500 Hz band dBFS, share of power above 4 kHz
+static void fft(std::vector<std::complex<double>>& a) {
+    const size_t n = a.size();
+    for (size_t i = 1, j = 0; i < n; ++i) {
+        size_t bit = n >> 1;
+        for (; j & bit; bit >>= 1) j ^= bit;
+        j ^= bit;
+        if (i < j) std::swap(a[i], a[j]);
+    }
+    for (size_t len = 2; len <= n; len <<= 1) {
+        const std::complex<double> w(std::cos(-2 * kPiD / len), std::sin(-2 * kPiD / len));
+        for (size_t i = 0; i < n; i += len) {
+            std::complex<double> c(1);
+            for (size_t k = 0; k < len / 2; ++k, c *= w) {
+                auto u = a[i + k], v = a[i + k + len / 2] * c;
+                a[i + k] = u + v; a[i + k + len / 2] = u - v;
+            }
+        }
+    }
+}
+static Metrics analyse(const std::vector<float>& st) {
+    const size_t N = 4096, frames = st.size() / 2;
+    double tot = 0, band = 0, hf = 0, sq = 0, a300 = 0;
+    for (float x : st) sq += (double)x * x;
+    std::vector<std::complex<double>> a(N);
+    for (size_t at = 0; at + N <= frames; at += N / 2) {
+        for (size_t i = 0; i < N; ++i) {
+            double w = 0.5 - 0.5 * std::cos(2 * kPiD * i / N);
+            a[i] = 0.5 * (st[2 * (at + i)] + st[2 * (at + i) + 1]) * w;
+        }
+        fft(a);
+        for (size_t k = 1; k < N / 2; ++k) {
+            const double f = k * 48000.0 / N, p = std::norm(a[k]);
+            tot += p;
+            if (f >= 800 && f <= 2500) band += p;
+            if (f >= 4000) hf += p;
+            if (f >= 300) a300 += p;
+        }
+    }
+    const double ms = sq / st.size();
+    return {10 * std::log10(ms + 1e-20), 10 * std::log10(band / tot * ms + 1e-20), hf / tot, 10 * std::log10(a300 / tot * ms + 1e-20)};
+}
+// Open-air weather bed at intensity 1, master 1, fixed seed: 3 s settle, then `seconds` measured.
+static std::vector<float> bed(wxa::Weather w, float zoneGain = 1.f, float seconds = 20.f) {
+    wxa::WeatherSynth s(48000.f, 4242);
+    s.setZoneGain(zoneGain, 0.01f);
+    s.setWeather(w, 1.f, 0.f);
+    render(s, 3.f);
+    std::vector<float> out;
+    render(s, seconds, &out);
+    return out;
+}
+static void mixChecks(bool write) {
+    struct Base { wxa::Weather w; const char* name; Metrics m; };
+    // Measured with the 0.7.7 presets (before ticket A) using this same harness and seed.
+    const Base base[] = {
+        {wxa::Weather::Snow, "snow", {-32.088, -41.395, 0.009779, 0}},
+        {wxa::Weather::LightRain, "light_rain", {-31.590, -36.830, 0.232733, 0}},
+        {wxa::Weather::NightDrizzle, "night_drizzle", {-39.375, -45.608, 0.305344, 0}},
+        {wxa::Weather::HeavyStorm, "heavy_storm", {-23.129, -29.871, 0.105065, 0}},
+        {wxa::Weather::SeaStorm, "sea_storm", {-20.009, -30.808, 0.027872, 0}},
+        {wxa::Weather::Sandstorm, "sandstorm", {-25.178, -34.866, 0.071463, 0}},
+        {wxa::Weather::VillageRain, "village_rain", {-36.040, -39.640, 0.141970, 0}},
+        {wxa::Weather::ForestDrizzle, "forest_drizzle", {-37.528, -39.734, 0.073758, 0}},
+        {wxa::Weather::Overcast, "overcast", {-35.094, -47.386, 0.002500, 0}},
+        {wxa::Weather::Dust, "dust", {-40.952, -45.532, 0.055829, 0}},
+    };
+    const bool measureOnly = base[0].m.rmsDb == 0;
+    std::puts("mix evidence: broadband RMS dB / 800-2500 Hz band dB / share of power above 4 kHz");
+    Metrics now[10];
+    for (int i = 0; i < 10; ++i) {
+        now[i] = analyse(bed(base[i].w));
+        std::printf("%-15s >300Hz %7.2f | now %8.3f %8.3f %.6f | before %8.3f %8.3f %.6f | d rms %+.2f band %+.2f hf x%.2f\n",
+                    base[i].name, now[i].above300Db, now[i].rmsDb, now[i].bandDb, now[i].hfShare, base[i].m.rmsDb, base[i].m.bandDb,
+                    base[i].m.hfShare, now[i].rmsDb - base[i].m.rmsDb, now[i].bandDb - base[i].m.bandDb,
+                    now[i].hfShare / base[i].m.hfShare);
+    }
+    if (measureOnly) {
+        if (write) {
+            wav("build/audio_mix_ab/before_rain_city.wav", bed(wxa::Weather::LightRain, 1.f, 10.f));
+            wav("build/audio_mix_ab/before_snow.wav", bed(wxa::Weather::Snow, 1.f, 10.f));
+            wav("build/audio_mix_ab/before_rain_park.wav", bed(wxa::Weather::NightDrizzle, 1.f, 10.f));
+        }
+        return;
+    }
+    // (a) snow: +2..3.5 dB, more power above 4 kHz, still the quietest weather
+    double d = now[0].rmsDb - base[0].m.rmsDb;
+    require(d >= 2.0 && d <= 3.5, "snow RMS rises 2-3.5 dB");
+    require(now[0].hfShare > base[0].m.hfShare * 1.1, "snow share above 4 kHz increased");
+    require(now[0].above300Db < now[1].above300Db, "snow stays below city rain (power above 300 Hz)");
+    for (int i : {3, 4, 5}) require(now[0].above300Db < now[i].above300Db - 3.0, "snow stays well below storm/sea storm/sandstorm (power above 300 Hz)");
+    // (b) rain: mid band up, broadband within +1 dB
+    for (int i : {1, 2}) {
+        double dr = now[i].rmsDb - base[i].m.rmsDb, db = now[i].bandDb - base[i].m.bandDb;
+        require(dr <= 1.0 && dr >= -0.5, "rain broadband RMS within +1 dB");
+        require(db >= 2.0, "rain 800-2500 Hz band energy up by at least 2 dB");
+    }
+    // (d) kinds that must not change
+    for (int i = 3; i < 10; ++i) {
+        require(std::fabs(now[i].rmsDb - base[i].m.rmsDb) <= 0.2, "other weather unchanged within 0.2 dB");
+        require(std::fabs(now[i].bandDb - base[i].m.bandDb) <= 0.2, "other weather mid band unchanged within 0.2 dB");
+    }
+    require(bed(wxa::Weather::Snow, 1.f, 2.f) == bed(wxa::Weather::Snow, 1.f, 2.f), "fixed seed output is deterministic");
+    // (c) zone gain
+    const float park = nw::ZoneWeatherGain(nw::Zone_AmusementPark, 1.f);
+    require(std::fabs(20 * std::log10(park) - 3.0) < 1e-3, "Park zone gain is +3 dB");
+    for (int z = 0; z < nw::Zone_Count; ++z)
+        if (z != nw::Zone_AmusementPark) require(nw::ZoneWeatherGain(z, 1.f) == 1.f, "other zones 0 dB");
+    require(nw::ZoneWeatherGain(nw::Zone_AmusementPark, 0.f) == 1.f, "zone gain scale 0 disables");
+    require(nw::ZoneWeatherGain(-5, 1.f) == 1.f && nw::ZoneWeatherGain(99, 1.f) == 1.f, "unknown zone 0 dB");
+    {
+        auto flat = bed(wxa::Weather::NightDrizzle, 1.f, 10.f), boosted = bed(wxa::Weather::NightDrizzle, park, 10.f);
+        double dz = analyse(boosted).rmsDb - analyse(flat).rmsDb;
+        std::printf("Park zone gain on the drizzle bed: %+.3f dB\n", dz);
+        require(std::fabs(dz - 3.0) < 0.05, "Park gain measures +3 dB on the weather bed");
+        // ramp: same seed, gain moves 1 -> Park (default 1.5 s glide); master low keeps the limiter out so out_a = out_b * g
+        wxa::WeatherSynth a(48000.f, 77), b(48000.f, 77);
+        a.setMasterGain(.1f); b.setMasterGain(.1f);
+        a.setWeather(wxa::Weather::NightDrizzle, 1.f, 0.f); b.setWeather(wxa::Weather::NightDrizzle, 1.f, 0.f);
+        render(a, 3.f); render(b, 3.f);
+        a.setZoneGain(park);
+        std::vector<float> ya, yb; render(a, 8.f, &ya); render(b, 8.f, &yb);
+        double prev = 1, maxStep = 0, last = 1; int used = 0;
+        for (size_t i = 0; i < ya.size(); ++i) {
+            if (std::fabs(yb[i]) < 2e-3f) continue;
+            double g = ya[i] / yb[i];
+            if (used++) maxStep = std::fmax(maxStep, std::fabs(g - prev));
+            prev = last = g;
+        }
+        std::printf("zone ramp: max gain change between audible samples %.6f, final %.4f (target %.4f)\n", maxStep, last, park);
+        require(used > 1000 && maxStep < 0.02, "zone gain ramps without steps");
+        require(std::fabs(last - park) < 0.01, "zone gain reaches target");
+    }
+    // no clipping at the maximum user volume (2.0) with Park gain: render() requires finite and |x| < 0.98
+    float peak = 0;
+    for (int i = 1; i < (int)wxa::Weather::Count; ++i) {
+        wxa::WeatherSynth s(48000.f, 99); s.setMasterGain(2.f); s.setZoneGain(park, 0.01f);
+        s.setWeather((wxa::Weather)i, 1.f, 0.f);
+        std::vector<float> o; render(s, 8.f, &o);
+        for (float x : o) peak = std::fmax(peak, std::fabs(x));
+    }
+    std::printf("max-volume peak with Park gain across all kinds: %.3f\n", peak);
+    if (write) {
+        wav("build/audio_mix_ab/after_rain_city.wav", bed(wxa::Weather::LightRain, 1.f, 10.f));
+        wav("build/audio_mix_ab/after_snow.wav", bed(wxa::Weather::Snow, 1.f, 10.f));
+        wav("build/audio_mix_ab/after_rain_park.wav", bed(wxa::Weather::NightDrizzle, 1.f, 10.f));
+        wav("build/audio_mix_ab/after_rain_park_zonegain.wav", bed(wxa::Weather::NightDrizzle, park, 10.f));
+    }
+}
+
 int main(int argc, char** argv) {
     shelterDetailChecks();
+    mixChecks(argc > 2);
     {
         wxa::WeatherSynth silent;
         silent.setDuck(1.f); render(silent, 6.f);

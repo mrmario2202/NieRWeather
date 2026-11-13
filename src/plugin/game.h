@@ -46,6 +46,30 @@ bool GameReadState(GameState* out);
 struct GameVolumes { float master = 1, se = 1, voice = 1, env = 1; bool valid = false; };
 bool GameReadVolumes(GameVolumes* v);
 bool GameTeleport(float x, float y, float z);   // test tool: moves the followed character
+// Test tools (devtools dbgflag / bgmvol; docs/RE-ENEMY-DISABLE.md). Debug flags live behind the status flags:
+// byteOff = bytes from the status-flag base. false when unresolved, out of range or the page is unreadable.
+bool GameSetDebugFlag(uint32_t byteOff, uint32_t mask, bool on);
+// BGM option float (RVA 0xF64CB4); only on the build the RVA was read from (PE timestamp 0x6AC89519).
+bool GameReadBgmVolume(float* v);
+bool GameWriteBgmVolume(float v);
+// Access-point enemy-lock code patch (RVA 0x5F7497, 4 bytes; dbgflags.h ApClassify). Known build only.
+enum class ApPatch { Off, On, Unsupported, Mismatch };
+ApPatch GameApPatchState();
+bool GameApPatchSet(bool on);   // false unless the state was Off/On and the write succeeded
+
+// The access-point menu as the game shows it (docs/RE-NOTES-2026-11-12.md; read live on build timestamp 0x6AC89519).
+// One static object (RVA 0x140E6F0, found through its static initializer); refuses (false) on any other build or when
+// its layout check fails, so fast travel can refuse instead of pressing A on an unknown row.
+struct ApMenu {
+    int state = -1;           // 0/1 opening, 2 = top-level menu ready, 3 = Transport list (other values: closed)
+    int row = -1;             // top-level cursor: 0 Quick Save, 1 Transport, 2 Inbox, 3 Chapter Select (stale while opening)
+    int transportState = -1;  // 1 = list ready, 2 = "Move to ...?" confirmation open
+    int transportRow = -1;    // highlighted Transport row (greyed rows count, the list wraps; -1 while it opens)
+    char dialog[96] = {};     // confirmation text, e.g. "Move to Forest Zone: Center?" (non-ASCII -> '?')
+};
+constexpr int kApRowQuickSave = 0, kApRowTransport = 1;
+constexpr int kApStateMenu = 2, kApStateTransport = 3, kApTransportList = 1, kApTransportDialog = 2;
+bool GameReadApMenu(ApMenu* out);
 
 // Character wetness through the game's own WetObjectManager (the system used when wading in water).
 // level: 0..3 (the game uses 2-3 for water; 3 = soaked). Wets the local player slots (player + partner).

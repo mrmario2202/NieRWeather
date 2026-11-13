@@ -1,10 +1,12 @@
 ﻿#include "game.h"
+#include "dbgflags.h"
 #include <cstring>
 #include <vector>
 
 namespace nw {
 
 static uint8_t* g_base = nullptr;
+static DWORD g_timestamp = 0;
 static size_t g_size = 0;
 static const uint32_t* g_sta = nullptr;       // status flags dword[0..]
 static const uint8_t* g_worldLoaded = nullptr;
@@ -20,6 +22,15 @@ static const float* g_volVoice = nullptr;
 static const float* g_volEnv = nullptr;
 constexpr size_t kCamFollowEntityOff = 0xD8;  // CCameraGame::m_pEntity (Pl0000*)
 constexpr size_t kEntityPosOff = 0x50;        // Pl0000::m_vPosition
+
+// Access-point menu object (static; its constructor 0x8835B0 lays out the Transport list at +0xA60 with capacity 0x96).
+// Field offsets were found by diffing process memory while moving the cursor (docs/RE-NOTES-2026-11-12.md).
+static const uint8_t* g_apMenu = nullptr;
+static uintptr_t g_apListVtable = 0;          // what the constructor stores at +0xA60: the layout check
+constexpr uint32_t kApVerifiedBuild = 0x6AC89519;   // PE timestamp of the build the offsets were verified on
+constexpr size_t kApState = 0x04, kApRow = 0x0C, kApTransportState = 0x34, kApTransportRow = 0xA50,
+                 kApListVtable = 0xA60, kApListCapacity = 0xA78, kApDialogText = 0x1D44, kApDialogChars = 95;
+constexpr uint64_t kApListCapacityValue = 0x96;
 
 constexpr size_t kRoomSlotStride = 0x178;
 constexpr int kRoomSlotCount = 16;
@@ -84,6 +95,7 @@ bool GameInit() {
     g_base = (uint8_t*)GetModuleHandleW(nullptr);
     auto* nt = (IMAGE_NT_HEADERS*)(g_base + ((IMAGE_DOS_HEADER*)g_base)->e_lfanew);
     g_size = nt->OptionalHeader.SizeOfImage;
+    g_timestamp = nt->FileHeader.TimeDateStamp;
     Log("game module base %p size 0x%zx timestamp 0x%08lx", g_base, g_size, nt->FileHeader.TimeDateStamp);
 
     g_sta = (const uint32_t*)Resolve("StatusFlags", "48 83 EC 18 F7 05 ? ? ? ? 00 00 10 00 48 8D 04 24", 6, 8, 8);
@@ -113,6 +125,16 @@ bool GameInit() {
         g_volVoice = at(86);
         g_volEnv = at(157);
         Log("signature Volume Voice/Environment %s", g_volVoice && g_volEnv ? "OK" : "not found");
+    }
+
+    // optional: access-point menu state for verified fast travel (layout verified on one build only)
+    g_apMenu = Resolve("AccessPointMenu", "48 83 EC 28 48 8D 0D ? ? ? ? E8 C0 85 77 00", 7, 4, kApDialogText + 2 * (kApDialogChars + 1));
+    g_apListVtable = (uintptr_t)Resolve("AccessPointMenu list vtable",
+        "48 C7 81 78 0A 00 00 96 00 00 00 48 8D 05 ? ? ? ? 48 89 81 60 0A 00 00", 14, 4, 8);
+    if (nt->FileHeader.TimeDateStamp != kApVerifiedBuild) {
+        if (g_apMenu) Log("access-point menu: build 0x%08lx is not the verified one - verified fast travel disabled",
+                          nt->FileHeader.TimeDateStamp);
+        g_apMenu = nullptr;
     }
 
     bool ok = g_sta && g_roomSlots && g_cameraGame && g_worldLoaded;
@@ -145,6 +167,54 @@ static bool Finite(const float4x4& m) {
 }
 
 static void ReadCamera(GameState* s);
+
+bool GameSetDebugFlag(uint32_t byteOff, uint32_t mask, bool on) {
+    if (!g_sta || byteOff >= 0x100 || (byteOff & 3) || !mask) return false;
+    volatile LONG* w = (volatile LONG*)((uint8_t*)g_sta + byteOff);
+    LONG cur;
+    if (!SafeRead((const void*)w, &cur, sizeof cur)) return false;   // page must be mapped
+    if (on) InterlockedOr(w, (LONG)mask); else InterlockedAnd(w, (LONG)~mask);
+    return true;
+}
+
+constexpr uintptr_t kBgmVolRva = 0xF64CB4;
+static float* BgmPtr() {
+    return (g_base && g_timestamp == kApVerifiedBuild && kBgmVolRva + 4 <= g_size) ? (float*)(g_base + kBgmVolRva) : nullptr;
+}
+bool GameReadBgmVolume(float* v) {
+    float* p = BgmPtr();
+    return p && SafeRead(p, v, sizeof *v) && std::isfinite(*v);
+}
+bool GameWriteBgmVolume(float v) {
+    float* p = BgmPtr(); float cur;
+    if (!p || !std::isfinite(v) || !SafeRead(p, &cur, sizeof cur)) return false;
+    InterlockedExchange((volatile LONG*)p, *(LONG*)&v);
+    return true;
+}
+
+static uint8_t* ApPatchPtr() {
+    return (g_base && g_timestamp == kApVerifiedBuild && kApPatchSigRva + kApSigLen <= g_size) ? (uint8_t*)(g_base + kApPatchSigRva) : nullptr;
+}
+ApPatch GameApPatchState() {
+    uint8_t* p = ApPatchPtr(); uint8_t b[kApSigLen];
+    if (!p) return ApPatch::Unsupported;
+    if (!SafeRead(p, b, sizeof b)) return ApPatch::Mismatch;
+    ApSig s = ApClassify(b);
+    return s == ApSig::Off ? ApPatch::Off : s == ApSig::On ? ApPatch::On : ApPatch::Mismatch;
+}
+bool GameApPatchSet(bool on) {
+    ApPatch st = GameApPatchState();
+    if (st != ApPatch::Off && st != ApPatch::On) return false;
+    if ((st == ApPatch::On) == on) return true;
+    uint8_t* p = ApPatchPtr(); uint8_t b[kApSigLen];
+    if (!SafeRead(p, b, sizeof b) || !ApApply(b, on)) return false;
+    uint8_t* t = p + kApPatchOff; DWORD old = 0;
+    if (!VirtualProtect(t, 4, PAGE_EXECUTE_READWRITE, &old)) return false;
+    memcpy(t, b + kApPatchOff, 4);
+    DWORD tmp; VirtualProtect(t, 4, old, &tmp);
+    FlushInstructionCache(GetCurrentProcess(), t, 4);
+    return true;
+}
 
 bool GameReadState(GameState* s) {
     *s = GameState{};
@@ -227,6 +297,24 @@ bool GameReadVolumes(GameVolumes* v) {
         return false;
     if (!std::isfinite(m + s + vo + e)) return false;
     v->master = m; v->se = s; v->voice = vo; v->env = e; v->valid = true;
+    return true;
+}
+
+bool GameReadApMenu(ApMenu* m) {
+    *m = ApMenu{};
+    if (!g_apMenu || !g_apListVtable) return false;
+    uint64_t vtable = 0, capacity = 0;
+    if (!SafeRead(g_apMenu + kApListVtable, &vtable, 8) || !SafeRead(g_apMenu + kApListCapacity, &capacity, 8))
+        return false;
+    if (vtable != g_apListVtable || capacity != kApListCapacityValue) return false;   // not the object we verified
+    int32_t state, row, tstate, trow;
+    uint16_t text[kApDialogChars + 1];
+    if (!SafeRead(g_apMenu + kApState, &state, 4) || !SafeRead(g_apMenu + kApRow, &row, 4) ||
+        !SafeRead(g_apMenu + kApTransportState, &tstate, 4) || !SafeRead(g_apMenu + kApTransportRow, &trow, 4) ||
+        !SafeRead(g_apMenu + kApDialogText, text, sizeof(text)))
+        return false;
+    m->state = state; m->row = row; m->transportState = tstate; m->transportRow = trow;
+    for (size_t i = 0; i < kApDialogChars && text[i]; ++i) m->dialog[i] = text[i] < 0x80 ? (char)text[i] : '?';
     return true;
 }
 

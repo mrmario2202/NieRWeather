@@ -36,6 +36,8 @@ static const char* kDefaultIni =
     "Volume=0.8\n"
     "; Nearby roof taps/eaves drips only (0.0 - 2.0); 0 retains distant muffled weather.\n"
     "ShelterDetailVolume=1.0\n"
+    "; Built-in per-zone weather boost (Amusement Park +3 dB so rain is not lost under the music): 0 = off, 1 = default, 2 = double the dB.\n"
+    "ZoneWeatherGain=1.0\n"
     "; Also follow the game's own sliders: Master x Environment for weather, Master x Sound Effects for footsteps / alerts\n"
     "FollowGameVolume=1\n"
     "; Splashy / crunchy footsteps on wet ground, puddles and snow (volume relative to Volume)\n"
@@ -207,6 +209,7 @@ static bool TryLoadConfig(const IniSignature* expected = nullptr) {
     c.persistWeather = GetB("General", "PersistWeather", true);
     c.volume = GetF("General", "Volume", 0.8f, 0.f, 2.f);
     c.shelterDetailVolume = GetF("General", "ShelterDetailVolume", 1.f, 0.f, 2.f);
+    c.zoneWeatherGain = GetF("General", "ZoneWeatherGain", 1.f, 0.f, 2.f);
     c.wetFootsteps = GetB("General", "WetFootsteps", false);
     c.footstepVolume = GetF("General", "FootstepVolume", 1.0f, 0.f, 2.f);
     c.announcements = GetB("General", "Announcements", true);

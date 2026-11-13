@@ -106,13 +106,17 @@ static bool CreatePipeline(ID3D11Device* dev) {
 
 // Menu-style grid: gutters are kGutter of the pitch wide, coverage averaged over 4 sub-samples per pixel.
 static constexpr float kHudGridDepth = 0.025f, kHudGridGutter = 0.33f;
-static float HudGridPitch(UINT screenH) { return fmaxf(3.f, 6.5f * screenH / 1080.f); }   // 7.7 px at 1280 high
+// Small pitches snap to whole pixels so every gutter samples identically (4.33 px at 720 high otherwise beats into uneven stripes).
+static float HudGridPitch(UINT screenH) {   // 7.7 px at 1280 high
+    const float p = 6.5f * screenH / 1080.f;
+    return p < 6.f ? fmaxf(3.f, floorf(p + .5f)) : p;
+}
 static float HudGridGutter(float v, float pitch) {
     float n = 0;
     for (int i = 0; i < 4; ++i) {
         float f = (v + (i + .5f) * .25f) / pitch;
         f -= floorf(f);
-        if (f < kHudGridGutter) n += 1.f;
+        if (f < fmaxf(kHudGridGutter, 1.f / pitch)) n += 1.f;   // gutters are never thinner than 1 px
     }
     return n * .25f;
 }
