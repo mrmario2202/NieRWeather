@@ -702,6 +702,9 @@ static float SnowLayers(float particleDensity) {
     return particleDensity >= 0.9f ? 3.f : particleDensity >= 0.6f ? 2.f : 1.f;
 }
 
+// what the particle pass actually used in the last frame (status prints it, so a tester can verify ParticleDensity live)
+static struct { float density = 0, vis = 0; int rain = 0, snow = 0, sand = 0; float snowLayers = 0; } g_lastParticles;
+
 // footprints fade as fresh snow fills them in
 static void FillFootprints(FrameCB& f) {
     float mnx = 1e9f, mnz = 1e9f, mxx = -1e9f, mxz = -1e9f;
@@ -963,6 +966,8 @@ static void RenderWeather(ID3D11RenderTargetView* targetRTV, ID3D11Texture2D* ta
 
     // 3) particles
     float vis = wo.particleVis * (0.1f + 0.9f * smooth01(R.openness)) * g_cfg.particleDensity;
+    g_lastParticles = {};
+    g_lastParticles.density = g_cfg.particleDensity; g_lastParticles.vis = vis;
     if (wo.active && vis > 0.01f) {
         R.ctx->OMSetBlendState(R.blendAlpha, nullptr, 0xffffffff);
         if (R.sceneDSV && targetTex == R.sceneTex) {
@@ -981,6 +986,7 @@ static void RenderWeather(ID3D11RenderTargetView* targetRTV, ID3D11Texture2D* ta
             float a = ly.amount * vis;
             if (a <= 0.01f) continue;
             int count = (int)(ly.maxCount * fminf(a, 2.f));
+            if (ly.type == 1) g_lastParticles.rain = count; else if (ly.type == 2) { g_lastParticles.snow = count; g_lastParticles.snowLayers = SnowLayers(g_cfg.particleDensity); } else if (ly.type == 3) g_lastParticles.sand = count;
             f.particle[0] = (float)ly.type; f.particle[1] = fminf(1.f, a); f.particle[2] = ly.box;
             f.particle[3] = ly.type == 2 ? SnowLayers(g_cfg.particleDensity) : L.streak;   // snow: layer count
             f.wind[0] = L.windX; f.wind[1] = ly.fall; f.wind[2] = L.windZ; f.wind[3] = (float)count;
@@ -1588,10 +1594,11 @@ void RenderResetReference() { R.resetRef = true; Log("render: brightness referen
 void RenderSetDebugView(int v) { R.debugView = v < 0 || v > 2 ? 0 : v; Log("debug view %d", R.debugView); }
 void RenderLogStatus() {
     char state[512];
-    Log("cmd: status %s | openness=%.3f raw=%.3f depth=%d scene=%d readbackPending=%d reflections=%d surfaceOcclusion=%d quality=%s density=%.2f memory=%d",
+    Log("cmd: status %s | openness=%.3f raw=%.3f depth=%d scene=%d readbackPending=%d reflections=%d surfaceOcclusion=%d quality=%s density=%.2f memory=%d | particles last frame: density=%.2f vis=%.2f rain=%d snow=%d (layers %.0f) sand=%d",
         g_weather.DescribeState(state, sizeof state), R.openness, R.opennessRaw,
         R.linSRV != nullptr, !R.usePresentMode, R.openPending, (int)g_cfg.puddleReflections, (int)g_cfg.surfaceOcclusion,
-        QualityPresetName(g_cfg.qualityPreset), g_cfg.particleDensity, (int)g_cfg.reflectionMemory);
+        QualityPresetName(g_cfg.qualityPreset), g_cfg.particleDensity, (int)g_cfg.reflectionMemory,
+        g_lastParticles.density, g_lastParticles.vis, g_lastParticles.rain, g_lastParticles.snow, g_lastParticles.snowLayers, g_lastParticles.sand);
 }
 void RenderStartGpuProfile(int samples) {
     R.profileLeft = samples < 30 ? 30 : (samples > 1800 ? 1800 : samples);

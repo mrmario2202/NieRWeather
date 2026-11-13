@@ -3,13 +3,21 @@
 #include "../src/plugin/zones.h"
 #include <clocale>
 #include <locale>
+#include <cstdarg>
+#include <cstdio>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 static std::wstring directory;
 namespace nw {
 const wchar_t* PluginDir() { return directory.c_str(); }
-void Log(const char*, ...) {}
+std::vector<std::string> g_logLines;
+void Log(const char* fmt, ...) {
+    char buf[512];
+    va_list ap; va_start(ap, fmt); vsnprintf(buf, sizeof buf, fmt, ap); va_end(ap);
+    g_logLines.push_back(buf);
+}
 const char* ZoneName(int z) {
     static const char* names[] = {"None", "CityRuins", "ResistanceCamp", "Factory",
         "AmusementPark", "PascalsVillage", "Desert", "Forest", "FloodedCity"};
@@ -287,6 +295,37 @@ static void Run() {
     ReloadChecks();
 }
 
+// Every shipped example must load through the real parser without a single config warning.
+static void ExampleChecks() {
+    wchar_t exe[MAX_PATH];
+    Check(GetModuleFileNameW(nullptr, exe, MAX_PATH) > 0, "locate test executable");
+    std::wstring dir = exe;  // <repo>/build/config_check.exe -> <repo>
+    for (int up = 0; up < 2; ++up) dir = dir.substr(0, dir.find_last_of(L"\\/"));
+    const std::wstring examples = dir + L"\\examples\\";
+    WIN32_FIND_DATAW found;
+    HANDLE h = FindFirstFileW((examples + L"*.ini").c_str(), &found);
+    Check(h != INVALID_HANDLE_VALUE, "examples directory not found next to build directory");
+    int count = 0; bool seen[4] = {};
+    const wchar_t* expected[4] = {L"RegionalWeather.ini", L"Quiet.ini", L"Performance.ini", L"Frequent.ini"};
+    do {
+        FILE* f = _wfopen((examples + found.cFileName).c_str(), L"rb");
+        Check(f != nullptr, "open example INI");
+        std::string text; char chunk[4096]; size_t n;
+        while ((n = fread(chunk, 1, sizeof chunk, f)) > 0) text.append(chunk, n);
+        fclose(f);
+        nw::g_logLines.clear();
+        Load(text);
+        if (!nw::g_logLines.empty()) {
+            fprintf(stderr, "example %ls produced: %s\n", found.cFileName, nw::g_logLines[0].c_str());
+            Check(false, "example INI produced a config warning");
+        }
+        ++count;
+        for (int i = 0; i < 4; ++i) if (!_wcsicmp(found.cFileName, expected[i])) seen[i] = true;
+    } while (FindNextFileW(h, &found));
+    FindClose(h);
+    Check(count >= 4 && seen[0] && seen[1] && seen[2] && seen[3], "all four expected example INIs found");
+}
+
 int main() {
     wchar_t temp[MAX_PATH], unique[MAX_PATH];
     if (!GetTempPathW(MAX_PATH, temp) || !GetTempFileNameW(temp, L"nwc", 0, unique)) return 1;
@@ -294,7 +333,7 @@ int main() {
     if (!CreateDirectoryW(unique, nullptr)) return 1;
     directory = std::wstring(unique) + L"\\";
     int result = 0;
-    try { Run(); puts("config checks passed"); }
+    try { Run(); ExampleChecks(); puts("config checks passed"); }
     catch (const std::exception& e) { fprintf(stderr, "config check failed: %s\n", e.what()); result = 1; }
     DeleteFileW(IniPath().c_str());
     RemoveDirectoryW(unique);

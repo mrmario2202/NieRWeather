@@ -587,7 +587,7 @@ WeatherOutput WeatherSystem::Update(const GameState& gs, float dt, float opennes
             strikeHold_ = forced ? 1.5f : 0.f;
             lastStrikeForced_ = forced;   // debug strikes stay lit so they can be inspected
             strikePeak_ = 0.6f + 0.4f * Rand01();
-            float dist = forced ? 600.f : 450.f + 1500.f * Rand01() * Rand01();   // mostly closer, sometimes far
+            float dist = forced ? forceDist_ : 450.f + 1500.f * Rand01() * Rand01();   // mostly closer, sometimes far
             boltVisible_ = forced || Rand01() < 0.7f;
             float yaw = 6.2831853f * Rand01();
             float4x4 inv;
@@ -601,7 +601,7 @@ WeatherOutput WeatherSystem::Update(const GameState& gs, float dt, float opennes
             boltY_ = gs.camPos.y;
             boltSeed_ = Rand01() * 1000.f;
             boltDist_ = dist;
-            out.thunderDistance = clamp01((dist - 300.f) / 1700.f);
+            out.thunderDistance = StrikeNormFromMetres(dist);
             out.thunderDelay = fminf(dist / 343.f, 6.f);               // speed of sound
             {
                 // debug: where does the bolt's middle land on screen?

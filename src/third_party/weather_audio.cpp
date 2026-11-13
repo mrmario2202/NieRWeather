@@ -1,4 +1,4 @@
-// weather_audio.cpp - see weather_audio.h for the contract.
+﻿// weather_audio.cpp - see weather_audio.h for the contract.
 #include "weather_audio.h"
 
 #include <cmath>
@@ -56,6 +56,7 @@ const ParamInfo kInfo[WeatherSynth::NumParams] = {
     {"GritGain", kGain, gGrit, 0}, {"GritRate", kRate, gGrit, 0},
     {"SurfGain", kGain, gSurf, 0},
     {"ThunderRate", kRate, gThunder, 0}, {"ThunderGain", kGain, gThunder, 0},
+    {"HollowGain", kGain, gWind, 0}, {"SandEq", kLin, gBed, 0},
 };
 
 // Per-layer normalisation: a continuous layer at preset gain "0 dB" (and the calibration settings in
@@ -70,6 +71,11 @@ constexpr float kWindLowNorm = 0.55f;
 constexpr float kGritNorm = 0.44f;
 constexpr float kSurfNorm = 0.9f;
 constexpr float kThunderNorm = 0.75f;
+constexpr float kHollowNorm = 0.5f;
+constexpr float kCrackNorm = 2.5f;   // near crack peaks at about the -6 dBFS limiter threshold
+// Sandstorm sand hiss + grit: broad -2 dB bell at 3.2 kHz (long-listening harshness), x + (g - 1) * bp(x).
+// Scaled by the SandEq param (1 in sandstorm, 0 elsewhere) so it morphs with the weather.
+constexpr float kSandEqHz = 3200.0f, kSandEqQ = 0.6f, kSandEqCut = 0.79433f;   // 10^(-2/20)
 
 constexpr float kLimThresh = 0.5f;   // -6 dBFS
 constexpr float kMuffleMinHz = 700.0f;
@@ -262,7 +268,7 @@ void WeatherSynth::presetFor(Weather w, float intensity, float* p) const {
         set(BedGain, -9); set(BedHP, 1800); set(BedLP, 11000); set(BedMod, 0.2f); set(BedGust, 0.9f);
         set(WindGain, -3); set(WindFreq, 620); set(WindQ, 2.4f); set(WindGust, 0.9f); set(WindGustRate, 0.2f);
         set(WindLow, -12);
-        set(GritGain, -6); set(GritRate, 2600);
+        set(GritGain, -6); set(GritRate, 2600); set(SandEq, 1);
         break;
     case Weather::ForestDrizzle:
         set(BedGain, -16); set(BedHP, 1000); set(BedLP, 6000); set(BedMod, 0.2f);
@@ -287,9 +293,12 @@ void WeatherSynth::presetFor(Weather w, float intensity, float* p) const {
         set(WindGain, -25); set(WindFreq, 330); set(WindQ, 0.7f); set(WindGust, 0.5f); set(WindGustRate, 0.06f);
         break;
     case Weather::Snow:
-        set(BedGain, -17); set(BedHP, 3000); set(BedLP, 11000); set(BedMod, 0.3f); set(BedGust, 0.7f);
-        set(WindGain, -11.5f); set(WindFreq, 300); set(WindQ, 0.55f); set(WindGust, 0.45f); set(WindGustRate, 0.05f);
-        set(WindLow, -23);
+        // 0.8.1: airy hiss +2 dB plus a hollow mid wind layer = ~+3 LU overall, most of it 200-2500 Hz
+        // then all layers lowered 3.3 dB (same hiss/wind balance) so the bed sits ~1.1 LU under the city-rain bed
+        set(BedGain, -18.3f); set(BedHP, 3000); set(BedLP, 11000); set(BedMod, 0.3f); set(BedGust, 0.7f);
+        set(WindGain, -16.3f); set(WindFreq, 300); set(WindQ, 0.55f); set(WindGust, 0.45f); set(WindGustRate, 0.05f);
+        set(WindLow, -26.3f);
+        set(HollowGain, -14.3f);
         break;
     case Weather::Overcast:
         set(WindGain, -18); set(WindFreq, 260); set(WindQ, 0.6f); set(WindGust, 0.5f); set(WindGustRate, 0.05f);
@@ -344,7 +353,7 @@ void WeatherSynth::reset() {
     std::memset(&bedPinkL_, 0, sizeof(Pink)); std::memset(&bedPinkR_, 0, sizeof(Pink));
     Svf* svfs[] = {&bedHpL_, &bedHpR_, &bedLpL_, &bedLpR_, &windBpL_, &windBpR_, &windBp2L_, &windBp2R_,
                    &windLpL_, &windLpR_, &gritHpL_, &gritHpR_, &gritLpL_, &gritLpR_, &surfLpL_, &surfLpR_,
-                   &mufL_, &mufR_};
+                   &mufL_, &mufR_, &hollowL_, &hollowR_, &sandEqL_, &sandEqR_};
     for (Svf* s : svfs) { std::memset(s, 0, sizeof(Svf)); s->set(1000.0f, 0.7f, fs_); }
     mufL_.set(kMuffleMaxHz, 0.6f, fs_); mufR_.set(kMuffleMaxHz, 0.6f, fs_);
     std::memset(&drops_, 0, sizeof(drops_));
@@ -356,7 +365,8 @@ void WeatherSynth::reset() {
     if (!coverRng_.s) coverRng_.s = 1;
     std::memset(&windPinkL_, 0, sizeof(Pink)); std::memset(&windPinkR_, 0, sizeof(Pink));
     windBrownL_.y = windBrownR_.y = surfBL_.y = surfBR_.y = 0.0f;
-    Gust* gs[] = {&bedLfo_, &gust_, &gustR_, &flutter_};
+    hollowPrev_ = 0.0f;
+    Gust* gs[] = {&bedLfo_, &gust_, &gustR_, &flutter_, &hollowLfo_};
     for (Gust* g : gs) { g->target = g->s1 = g->s2 = 0.5f; g->timer = 0.0f; }
     std::memset(thunder_, 0, sizeof(thunder_));
     thunderCooldown_ = 8.0f;
@@ -507,11 +517,36 @@ void WeatherSynth::startThunder(float d, float pan) {
     p = clampf(p, 0.05f, 0.95f);
     T->panL = std::cos(p * 0.5f * kPi) * 1.2f;
     T->panR = std::sin(p * 0.5f * kPi) * 1.2f;
-    T->crack = d < 0.45f ? (0.45f - d) * 1.6f : 0.0f;
-    T->crackM = std::exp(-1.0f / (0.12f * fs_));
+    // Crack/clap: only strikes nearer than d = 0.5 (~1.15 km in game terms); strength and brightness fall
+    // with distance, so near = sharp broadband crack then rumble, far = rumble only.
+    const float nearAmt = d < 0.5f ? 1.0f - d / 0.5f : 0.0f;
+    T->crack = nearAmt * std::sqrt(nearAmt) * kCrackNorm;
+    if (T->crack > 0.0f) {
+        // per-strike variation (once per strike, not per sample): +-1.5 dB level, +-6% brightness, +-12% echo timing
+        T->crack *= db(1.5f * r.bi());
+        const float cVar = 1.0f + 0.06f * r.bi(), tVar = 1.0f + 0.12f * r.bi();
+        const float onC[4] = {0.0f, (0.012f + 0.03f * r.uni()) * tVar, (0.09f + 0.07f * r.uni()) * tVar, (0.21f + 0.12f * r.uni()) * tVar};
+        const float ampC[4] = {1.0f, 0.45f + 0.3f * r.uni(), 0.4f, 0.22f};
+        float cEnd = 0.0f;
+        for (int k = 0; k < 4; ++k) {
+            float atk = (k < 2 ? 0.0004f + 0.004f * d : 0.003f);       // near: ~0.5 ms leading edge
+            float dec = (k < 2 ? 0.03f + 0.06f * d : 0.07f) * (0.8f + 0.4f * r.uni());
+            T->cOn[k] = onC[k] * fs_;
+            T->cAmp[k] = ampC[k];
+            T->cAtkC[k] = 1.0f - std::exp(-1.0f / (atk * fs_));
+            T->cDecM[k] = std::exp(-1.0f / (dec * fs_));
+            T->cDec[k] = 1.0f;
+            float end = onC[k] + 9.0f * dec;
+            if (end > cEnd) cEnd = end;
+        }
+        T->crackLen = (int32_t)(cEnd * fs_);
+        float cf = (6500.0f - 7000.0f * d) * cVar;
+        T->crHp.set(150.0f, 0.6f, fs_);
+        T->crLp.set(cf, 0.6f, fs_);
+        T->slapLp.set(0.4f * cf, 0.6f, fs_);
+    }
     T->lpL.set(T->fc, 0.8f, fs_); T->lpR.set(T->fc, 0.8f, fs_);
     T->subL.set(55.0f, 0.7f, fs_); T->subR.set(55.0f, 0.7f, fs_);
-    T->hpC.set(2500.0f, 0.7f, fs_);
     T->active = true;
     thunderCooldown_ = 12.0f;
 }
@@ -556,7 +591,7 @@ void WeatherSynth::processChunk(float* out, int n) {
     for (int i = 0; i < kThunderVoices; ++i) thunderOn = thunderOn || thunder_[i].active;
     const bool fading = fadePos_ < fadeLen_;
     const bool anyLayer = P[BedGain] > 0 || P[DropGain] > 0 || P[LeafGain] > 0 || P[DripGain] > 0 ||
-                          P[WindGain] > 0 || P[WindLow] > 0 || P[GritGain] > 0 || P[SurfGain] > 0;
+                          P[WindGain] > 0 || P[WindLow] > 0 || P[GritGain] > 0 || P[SurfGain] > 0 || P[HollowGain] > 0;
     const bool tails = thunderOn || drops_.active() || leaves_.active() || drips_.active() ||
                        roof_.active() || eaves_.active();
     idle_.store(!anyLayer && !tails && !fading, std::memory_order_relaxed);
@@ -602,6 +637,15 @@ void WeatherSynth::processChunk(float* out, int n) {
     float gL0 = gustPrevL_, gR0 = gustPrevR_;
     gustPrevL_ = gL1; gustPrevR_ = gR1;
     const float inv = 1.0f / (float)n;
+    // Sandstorm: bed hiss and grit are summed into a side buffer that gets one 3.2 kHz bell (see kSandEq*).
+    const float sandEq = P[SandEq];
+    float sandL[kChunk], sandR[kChunk];
+    float* HL = L;
+    float* HR = R;
+    if (sandEq > 0.0f) {
+        std::memset(sandL, 0, sizeof(float) * n); std::memset(sandR, 0, sizeof(float) * n);
+        HL = sandL; HR = sandR;
+    }
 
     // ---- rain bed ----
     if (P[BedGain] > 0.0f) {
@@ -615,8 +659,8 @@ void WeatherSynth::processChunk(float* out, int n) {
         bedLpL_.set(P[BedLP], 0.6f, fs); bedLpR_.set(P[BedLP], 0.6f, fs);
         for (int i = 0; i < n; ++i) {
             float g = g0 + gStep * (float)(i + 1);
-            L[i] += bedLpL_.lp(bedHpL_.hp(bedPinkL_.tick(r.bi()))) * g;
-            R[i] += bedLpR_.lp(bedHpR_.hp(bedPinkR_.tick(r.bi()))) * g;
+            HL[i] += bedLpL_.lp(bedHpL_.hp(bedPinkL_.tick(r.bi()))) * g;
+            HR[i] += bedLpR_.lp(bedHpR_.hp(bedPinkR_.tick(r.bi()))) * g;
         }
     } else {
         bedModPrev_ = 0.0f;
@@ -647,7 +691,22 @@ void WeatherSynth::processChunk(float* out, int n) {
     drips_.process(L, R, n, r);
 
     // ---- wind ----
-    if (P[WindGain] > 0.0f || P[WindLow] > 0.0f) {
+    if (P[WindGain] > 0.0f || P[WindLow] > 0.0f || P[HollowGain] > 0.0f) {
+        // Hollow mid wind (snow): the wind's pink noise through a low-Q band-pass whose centre drifts
+        // ~350-650 Hz over tens of seconds (random targets, never periodic); Q < 1 keeps it breathy, no whistle.
+        float h0 = hollowPrev_, hs = 0.0f;
+        const bool hollow = P[HollowGain] > 0.0f;
+        if (hollow) {
+            hollowLfo_.step(dt, 0.035f, r);
+            const float m = hollowLfo_.s2;                       // ~0.12 .. 1, smooth
+            const float fc = 320.0f + 340.0f * m;
+            hollowL_.set(fc, 0.9f, fs); hollowR_.set(fc * 1.09f, 0.9f, fs);
+            const float target = P[HollowGain] * kHollowNorm * (0.7f + 0.3f * m) * (0.85f + 0.15f * 0.5f * (gL1 + gR1));
+            hs = (target - h0) * inv;
+            hollowPrev_ = target;
+        } else {
+            hollowPrev_ = 0.0f;
+        }
         const float depth = P[WindGust];
         auto env = [&](float g) { return (1.0f - depth) + depth * g * 1.67f; };
         float eL0 = env(gL0), eL1 = env(gL1), eR0 = env(gR0), eR1 = env(gR1);
@@ -667,7 +726,14 @@ void WeatherSynth::processChunk(float* out, int n) {
             float rr = windLpR_.lp(windBrownR_.tick(r.bi()));
             L[i] += (wl * wg + rl * lg * eL) * eL;
             R[i] += (wr * wg + rr * lg * eR) * eR;
+            if (hollow) {
+                const float h = h0 + hs * (float)(i + 1);
+                L[i] += hollowL_.bpn(pl) * h;
+                R[i] += hollowR_.bpn(pr) * h;
+            }
         }
+    } else {
+        hollowPrev_ = 0.0f;
     }
 
     // ---- grit (sand / dust particles) ----
@@ -684,8 +750,16 @@ void WeatherSynth::processChunk(float* out, int n) {
             float xl = 0.0f, xr = 0.0f;
             if (r.uni() < p) { float u = r.uni(); xl = (r.u32() & 1 ? 1.0f : -1.0f) * (0.2f + 0.8f * u * u); }
             if (r.uni() < p) { float u = r.uni(); xr = (r.u32() & 1 ? 1.0f : -1.0f) * (0.2f + 0.8f * u * u); }
-            L[i] += gritLpL_.lp(gritHpL_.hp(xl)) * e;
-            R[i] += gritLpR_.lp(gritHpR_.hp(xr)) * e;
+            HL[i] += gritLpL_.lp(gritHpL_.hp(xl)) * e;
+            HR[i] += gritLpR_.lp(gritHpR_.hp(xr)) * e;
+        }
+    }
+    if (sandEq > 0.0f) {
+        const float c = (kSandEqCut - 1.0f) * sandEq;
+        sandEqL_.set(kSandEqHz, kSandEqQ, fs); sandEqR_.set(kSandEqHz, kSandEqQ, fs);
+        for (int i = 0; i < n; ++i) {
+            L[i] += sandL[i] + c * sandEqL_.bpn(sandL[i]);
+            R[i] += sandR[i] + c * sandEqR_.bpn(sandR[i]);
         }
     }
 
@@ -744,10 +818,25 @@ void WeatherSynth::processChunk(float* out, int n) {
             float bc = T.bc.tick(r.bi());
             float sl = T.lpL.lp(bl) + 0.9f * T.subL.lp(bc);
             float sr = T.lpR.lp(br) + 0.9f * T.subR.lp(bc);
-            float cr = 0.0f;
-            if (T.crack > 1e-4f) { cr = T.hpC.hp(r.bi()) * T.crack; T.crack *= T.crackM; }
-            L[i] += (sl * e + cr) * T.gain * T.panL;
-            R[i] += (sr * e + cr) * T.gain * T.panR;
+            float cd = 0.0f, cs = 0.0f;
+            if (T.crack > 0.0f) {
+                if (T.t < T.crackLen) {
+                    float ed = 0.0f, es = 0.0f;
+                    for (int k = 0; k < 4; ++k) {
+                        if ((float)T.t < T.cOn[k]) continue;
+                        T.cAtk[k] += (1.0f - T.cAtk[k]) * T.cAtkC[k];
+                        T.cDec[k] *= T.cDecM[k];
+                        (k < 2 ? ed : es) += T.cAmp[k] * T.cAtk[k] * T.cDec[k];
+                    }
+                    float fade = T.crackLen - T.t < 480 ? (float)(T.crackLen - T.t) * (1.0f / 480.0f) : 1.0f;
+                    cd = T.crHp.hp(T.crLp.lp(r.bi())) * ed * T.crack * fade;
+                    cs = T.slapLp.lp(r.bi()) * es * T.crack * fade;
+                } else {
+                    T.crack = 0.0f;
+                }
+            }
+            L[i] += (sl * e + cd) * T.gain * T.panL + cs * T.gain * T.panR;
+            R[i] += (sr * e + cd) * T.gain * T.panR + cs * T.gain * T.panL;
             if (++T.t >= T.len) { T.active = false; break; }
         }
     }

@@ -9,6 +9,8 @@
 namespace nw {
 
 Config g_cfg;
+static bool g_densityOverrideOn = false;
+static float g_densityOverride = 1.f, g_configuredDensity = 1.f;
 
 const char* QualityPresetName(QualityPreset preset) {
     switch (preset) {
@@ -282,11 +284,20 @@ static bool TryLoadConfig(const IniSignature* expected = nullptr) {
     c.countContextCalls = GetB("Debug", "CountContextCalls", false);
     IniSignature after;
     if (!SignatureFromHandle(read.file, &after) || !SameSignature(before, after)) return false;
+    g_configuredDensity = c.particleDensity;
+    c.particleDensity = EffectiveParticleDensity(g_densityOverrideOn, g_densityOverride, c.particleDensity);
     g_cfg = c;
     g_loadedSignature = after;
     g_haveLoadedSignature = true;
     g_havePendingSignature = false;
     return true;
+}
+
+bool DensityOverrideActive() { return g_densityOverrideOn; }
+float ConfiguredParticleDensity() { return g_configuredDensity; }
+void SetDensityOverride(bool on, float value) {
+    g_densityOverrideOn = on; g_densityOverride = value;
+    g_cfg.particleDensity = EffectiveParticleDensity(on, value, g_configuredDensity);
 }
 
 void LoadConfig() {

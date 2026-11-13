@@ -16,7 +16,7 @@
 //
 // Levels at intensity 1, master 1 (integrated loudness of the solo ambience, BS.1770):
 //   heavy_storm / sea_storm ~ -21 LUFS, sandstorm ~ -22, light_rain ~ -26, village_rain ~ -27,
-//   forest_drizzle ~ -29, night_drizzle ~ -30, snow ~ -33, overcast ~ -36, dust ~ -38.
+//   forest_drizzle ~ -29, night_drizzle ~ -30, snow ~ -24 (raised in 0.8.0/0.8.1), overcast ~ -36, dust ~ -38.
 //   (see REPORT / tools/analyze_wavs.py; tune in-game with the config volume)
 #pragma once
 #include <atomic>
@@ -68,6 +68,7 @@ public:
     // shelter taps) on top of master/duck/muffle; glides with time constant `seconds` (no steps on zone change).
     void setZoneGain(float linear, float seconds = 1.5f);
     // Thunder roll now (debug / scripted). distance01: 0 = close crack, 1 = very distant rumble.
+    // Below 0.5 the roll opens with a crack/clap (sharper and louder the nearer); from 0.5 it is rumble only.
     // Ignored while both thunder voices are busy (never cuts a roll short).
     // pan: -1 = left .. +1 = right (where the strike is); NaN = random
     void triggerThunder(float distance01 = 0.85f, float pan = NAN);
@@ -102,6 +103,8 @@ public:
         GritGain, GritRate,                                              // sand / dust particles
         SurfGain,                                                        // surf swells
         ThunderRate, ThunderGain,                                        // thunder (rolls / minute)
+        HollowGain,                                                      // snow: soft hollow mid wind (~300-700 Hz)
+        SandEq,                                                          // sandstorm 3.2 kHz cut amount (0..1)
         NumParams
     };
 
@@ -157,8 +160,11 @@ public:
         int32_t t, len, rel;
         int nb;
         float on[6], amp[6], atk[6], atkC[6], dec[6], decM[6];
-        float fc, fcEnd, fcCoef, gain, panL, panR, crack, crackM;
-        Svf lpL, lpR, subL, subR, hpC;
+        float fc, fcEnd, fcCoef, gain, panL, panR;
+        // crack/clap for near strikes: 2 direct bursts + 2 duller slap-back echoes (opposite pan)
+        float crack, cOn[4], cAmp[4], cAtk[4], cAtkC[4], cDec[4], cDecM[4];
+        int32_t crackLen;
+        Svf lpL, lpR, subL, subR, crHp, crLp, slapLp;
         Brown bl, br, bc;
     };
 
@@ -213,8 +219,12 @@ private:
     Svf windBpL_, windBpR_, windBp2L_, windBp2R_, windLpL_, windLpR_;
     Gust gust_, gustR_, flutter_;
     float gustPrevL_, gustPrevR_;
+    Svf hollowL_, hollowR_;          // snow's hollow mid wind (fed by the wind's pink noise)
+    Gust hollowLfo_;
+    float hollowPrev_;
 
     Svf gritHpL_, gritHpR_, gritLpL_, gritLpR_;
+    Svf sandEqL_, sandEqR_;         // sandstorm 3.2 kHz bell on sand hiss (bed) + grit
 
     Brown surfBL_, surfBR_;
     Svf surfLpL_, surfLpR_;

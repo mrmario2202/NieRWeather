@@ -33,6 +33,11 @@ struct WeatherOutput {
     float thunderDistance = 0.8f;
 };
 
+// Lightning distance -> the normalised value the thunder synth receives (0 = 300 m, 1 = 2000 m); natural strikes are 450..1950 m.
+constexpr float kStrikeNearM = 300.f, kStrikeSpanM = 1700.f;
+inline float StrikeNormFromMetres(float m) { float n = (m - kStrikeNearM) / kStrikeSpanM; return n < 0.f ? 0.f : n > 1.f ? 1.f : n; }
+inline float StrikeMetresFromNorm(float n) { return kStrikeNearM + kStrikeSpanM * n; }
+
 class WeatherSystem {
 public:
     void Init();
@@ -46,6 +51,7 @@ public:
     // debug / hotkeys
     void RequestStatus() { pendingStatus_ = true; } // silent HUD query; never changes simulation
     void ForceNext();                      // cycle rain -> storm -> snow -> clear -> auto (preview off)
+    void ForceAuto() { testEvent_ = true; ReturnToAuto(); }   // what the F9 Auto step does
     void ReturnToAuto();                   // release the preview; schedule/RNG untouched
     void ForceClear();
     void CyclePreviewZone();               // debug: show another zone's look here (F8)
@@ -56,7 +62,7 @@ public:
     // lightning (forced strikes still work). Particle time is pinned by the renderer.
     void SetFrozen(bool f) { frozen_ = f; }
     bool Frozen() const { return frozen_; }
-    void ForceStrike() { forceStrike_ = true; }   // debug: lightning strike in view now (F7)
+    void ForceStrike(float metres = 600.f) { forceStrike_ = true; forceDist_ = metres; }   // debug: strike in view now (F7), default 600 m (normalised 0.176)
     const char* DescribeState(char* buf, size_t n) const;
 
 private:
@@ -112,6 +118,7 @@ private:
     float strikeT_ = -1.f, strikePeak_ = 0.f, strikeHold_ = 0.f;
     bool boltVisible_ = false;
     bool forceStrike_ = false;
+    float forceDist_ = 600.f;
     bool lastStrikeForced_ = false;
     float boltX_ = 0, boltY_ = 0, boltZ_ = 0, boltSeed_ = 0, boltDist_ = 0;
     // within-event dynamics: slow swells of intensity, wind gusts, wind direction veer

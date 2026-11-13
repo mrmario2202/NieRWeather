@@ -2,7 +2,7 @@
 Writes points.tsv (room, x, y, z, kind, scale_x, scale_z) and prints per-room bounds."""
 import os, re, sys, glob, statistics
 
-EX = r"<repo>\research\church-toolchain\extracted"
+EX = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "research", "church-toolchain", "extracted")
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "points.tsv")
 ROOMS = ["r100", "r110", "r120", "r130", "r140", "r150", "r160", "r170", "r200"]
 

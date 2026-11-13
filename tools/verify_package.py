@@ -13,11 +13,13 @@ p = argparse.ArgumentParser(description=__doc__)
 p.add_argument('archive', type=pathlib.Path)
 p.add_argument('--dll', type=pathlib.Path)
 a = p.parse_args()
-allowed = {'NieRWeather/NieRWeather.dll', 'README.md', 'MinHook-LICENSE.txt', 'manifest.json'}
+allowed = {'NieRWeather/NieRWeather.dll', 'README.md', 'MinHook-LICENSE.txt', 'manifest.json',
+           'docs/SETTINGS.md', 'docs/TROUBLESHOOTING.md', 'examples/Frequent.ini', 'examples/Performance.ini',
+           'examples/Quiet.ini', 'examples/RegionalWeather.ini'}
 with zipfile.ZipFile(a.archive) as z:
     for entry in z.infolist():
         name = entry.filename.replace('\\', '/')
-        if stat.S_ISLNK(entry.external_attr >> 16) or (name.endswith('/') and name != 'NieRWeather/'):
+        if stat.S_ISLNK(entry.external_attr >> 16) or (name.endswith('/') and name not in ('NieRWeather/', 'docs/', 'examples/')):
             raise SystemExit(f'Unexpected directory/link entry: {name}')
     files = [i for i in z.infolist() if not i.filename.replace('\\', '/').endswith('/')]
     names = [i.filename.replace('\\', '/') for i in files]

@@ -9,7 +9,7 @@
 #include "weather.h"
 #include <string>
 
-#define NIERWEATHER_VERSION "0.8.0"
+#define NIERWEATHER_VERSION "0.9.0"
 
 namespace nw {
 
@@ -42,6 +42,7 @@ static DWORD WINAPI InitThread(LPVOID) {
     ReloadConfigIfChanged();   // remember the file time
     Log("NieRWeather %s starting (plugin dir %ls)", NIERWEATHER_VERSION, PluginDir());
     if (!g_cfg.enabled) { Log("disabled in NieRWeather.ini"); return 0; }
+    DevInit();
 
     if (!GameInit()) return 0;
     g_weather.Init();

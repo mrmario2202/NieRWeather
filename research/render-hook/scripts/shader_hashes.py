@@ -1,7 +1,7 @@
 """Extract shader*.dat from data000.cpk (read-only), find DXBC blobs, compute SK-style CRC32C hashes.
 Usage: python -I shader_hashes.py <data000.cpk> <outdir> [hash ...]"""
 import sys, os, struct, re, fnmatch
-sys.path.insert(0, r'<repo>/research/data-inventory/tools')
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'data-inventory', 'tools'))
 from cpk import CPK
 import dat as datmod
 

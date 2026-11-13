@@ -71,5 +71,14 @@ void LoadConfig(); // stable readable load; busy/unreadable files retain the cur
 bool ReloadConfigIfChanged(); // changed timestamp/size must survive two polls; busy saves are retried
 void WriteDefaultConfigIfMissing();
 
+// Runtime ParticleDensity override for the test channel: memory only (the INI is never written), applied on top of
+// every (re)load so an INI edit cannot cancel it, gone at exit. render.cpp keeps reading g_cfg.particleDensity.
+inline float EffectiveParticleDensity(bool overrideOn, float overrideValue, float configured) {
+    return overrideOn ? overrideValue : configured;
+}
+bool DensityOverrideActive();
+float ConfiguredParticleDensity();                 // what the INI / preset says, ignoring the override
+void SetDensityOverride(bool on, float value);     // takes effect immediately
+
 }  // namespace nw
 

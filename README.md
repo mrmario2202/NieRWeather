@@ -3,7 +3,7 @@
 Occasional, zone-specific weather for NieR:Automata (Steam, 2026 build 25901062), with procedural ambient sound.
 Purely visual: no gameplay changes.
 
-Version 0.8.0 mixes the weather sound differently (snow louder, rain with more body, per-zone gain via `[General] ZoneWeatherGain`), makes the weather card grid crisp at small sizes, and adds test-only devtools commands (no gameplay change in normal use). Version 0.7.7 removes the colour fringes from the weather card's text (greyscale smoothing, like the menu). Version 0.7.6 adds the game menu's fine grid overlay to the weather card. Version 0.7.5 recolours the weather card to match the pause menu (neutral grey-beige, opaque, instead of yellowish). Version 0.7.4 hardens the test tooling (interruption-safe Special K/ReShade switching, exact restore after live checks, HDR-safe screenshots; no gameplay change). Version 0.7.3 makes the test automation (scripted boot and fast travel) work under Special K too (no gameplay change). Version 0.7.2 makes the mod work alongside **Special K** (see "Special K" below). Version 0.7.1 adds a one-command regression tour and devtools `key` commands (no gameplay change). Version 0.7 adds **layered snowfall** (big soft near flakes, shrinking mid flakes, fine far specks), an **Auto step
+Version 0.9.0 adds a soft wind layer to snow, a crack to near thunder strikes, a softer sandstorm, and restricts the test channel to sessions started by `toolsoot.ps1` (no gameplay change). Version 0.8.0 mixes the weather sound differently (snow louder, rain with more body, per-zone gain via `[General] ZoneWeatherGain`), makes the weather card grid crisp at small sizes, and adds test-only devtools commands (no gameplay change in normal use). Version 0.7.7 removes the colour fringes from the weather card's text (greyscale smoothing, like the menu). Version 0.7.6 adds the game menu's fine grid overlay to the weather card. Version 0.7.5 recolours the weather card to match the pause menu (neutral grey-beige, opaque, instead of yellowish). Version 0.7.4 hardens the test tooling (interruption-safe Special K/ReShade switching, exact restore after live checks, HDR-safe screenshots; no gameplay change). Version 0.7.3 makes the test automation (scripted boot and fast travel) work under Special K too (no gameplay change). Version 0.7.2 makes the mod work alongside **Special K** (see "Special K" below). Version 0.7.1 adds a one-command regression tour and devtools `key` commands (no gameplay change). Version 0.7 adds **layered snowfall** (big soft near flakes, shrinking mid flakes, fine far specks), an **Auto step
 at the end of the F9 cycle** that returns to the natural schedule with a card, an F8 zone-preview card, a status
 card that notes an active preview, and more reliable HUD cards under rapid changes and resizing. Version 0.6 added
 the silent **F6 current-weather card**, adjustable shelter-detail sound, and fixes for scaled-depth surfaces,
@@ -47,7 +47,9 @@ Uninstall: delete the `NieRWeather` folder.
 
 ## Settings (`NieRWeather.ini`)
 
-`[Schedule]` interval / chance / duration / fade / `SnowChance`; `[Zones]` per-zone on/off; `[Visual]` particle density and
+Every key, with default and range, is listed in [docs/SETTINGS.md](docs/SETTINGS.md); presets (`Quiet.ini`,
+`Performance.ini`, `Frequent.ini`) are in `examples/`; problems are covered in [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md).
+Summary: `[Schedule]` interval / chance / duration / fade / `SnowChance`; `[Zones]` per-zone on/off; `[Visual]` particle density and
 fog strength; `[General]` volume. Most changes apply a few seconds after saving the file, while the game runs
 (`Enabled` and `DrawMode` need a restart). Values may carry `;` comments.
 
@@ -80,7 +82,7 @@ surface targets and sound; it does not make weather permanent. Regional chance/d
 `[Schedule]` when omitted. There is one shared event and schedule: entering another region does not start a
 separate clock or change an existing event's duration. `Chance=0` prevents new starts there; the `[Zones]`
 flag controls whether existing weather is visible. Cutscene, menu, loading and supported-world guards remain.
-See [regional settings](docs/REGIONAL-WEATHER-DRAFT.md) and [a mergeable example](examples/RegionalWeather.ini).
+See [regional settings](docs/SETTINGS.md) and [a mergeable example](examples/RegionalWeather.ini).
 
 `LifecycleAnnouncements=1` adds easing and cleared cards for natural events. Follow-up rings default to silent;
 `LifecycleAnnouncementSound=1` enables them. The cooldown defaults to 60 seconds (10-3600); short events may omit
@@ -143,7 +145,7 @@ Sound Effects for wet footsteps and the alert ring (`FollowGameVolume=1`; `Volum
 
 Weather alerts: when new weather arrives (and you are not in a menu, cutscene or loading screen) an incoming-call ring
 plays and a small panel slides in on the left of the screen, e.g. "WEATHER ALERT / CITY RUINS - Thunderstorm
-approaching. Lightning activity confirmed." It stays about 6 seconds and waits through menus. `[General]
+approaching. Lightning activity confirmed." It is held for 5.5 seconds by default (`AnnouncementDuration`) and waits through menus. `[General]
 Announcements=0` turns it off; `AnnouncementVolume` sets the ring's volume relative to `Volume`.
 
 Announcement settings apply live under `[General]`. `AnnouncementScale` scales the card and fonts (0.65-1.5,
@@ -303,9 +305,10 @@ Third-party: MinHook (BSD-2), see `src/third_party/minhook/LICENSE.txt`.
 `tools/install.ps1` rebuilds and installs only while the game is closed, keeps a rollback DLL/settings copy, preserves
 the existing INI and verifies its hash. The installation receipt is `build/install-receipt.json`.
 `tools/check.ps1 [-IncludeDevice]` runs one bounded validation pass and saves reports under `build/`.
-`tools/package.ps1` requires a clean committed checkout, rebuilds it and creates `dist/NieRWeather-0.8.0.zip` with
+`tools/package.ps1` requires a clean committed checkout, rebuilds it and creates `dist/NieRWeather-0.9.0.zip` with
 a source commit/DLL hash manifest. A passing validation fingerprint must match the current source/tests/tools;
 stale results are refused. Packages contain no personal settings, logs or saves.
+Test tooling (tools\*.ps1, docs\DEVTOOLS.md) is inactive in normal play: the mod's command channel and virtual pad exist only if devtools.enable is in the plugin folder at game start, which toolsoot.ps1 creates.
 
 Offline audio checks: `powershell -ExecutionPolicy Bypass -File tools/check_audio.ps1` verifies all weather presets,
 mute and clear transitions, and exports `build/sheltered_storm.wav` (6 s outdoors, 8 s entering shelter,
