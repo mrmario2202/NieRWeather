@@ -82,5 +82,5 @@ Optional per-zone overrides; replace `Zone` with one of the zone keys above (for
 | Key | Default | Range | Meaning |
 |---|---|---|---|
 | ForceWeather | (empty) | rain, storm, snow | Forces an event at startup for testing; leave empty for normal play. |
-| DebugView | 0 | 0 - 2 | 0 off, 1 depth view, 2 sky-openness / zone colour view. |
+| DebugView | 0 | 0 - 2 | 0 off, 1 depth view, 2 sky-openness bar along the bottom of the screen. |
 | CountContextCalls | 0 | 0/1 | Developer counter of intercepted draw calls; leave off. |

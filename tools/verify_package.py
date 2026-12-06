@@ -13,7 +13,7 @@ p = argparse.ArgumentParser(description=__doc__)
 p.add_argument('archive', type=pathlib.Path)
 p.add_argument('--dll', type=pathlib.Path)
 a = p.parse_args()
-allowed = {'NieRWeather/NieRWeather.dll', 'README.md', 'MinHook-LICENSE.txt', 'manifest.json',
+allowed = {'NieRWeather/NieRWeather.dll', 'README.md', 'LICENSE', 'THIRD-PARTY-NOTICES.md', 'MinHook-LICENSE.txt', 'manifest.json',
            'docs/SETTINGS.md', 'docs/TROUBLESHOOTING.md', 'examples/Frequent.ini', 'examples/Performance.ini',
            'examples/Quiet.ini', 'examples/RegionalWeather.ini'}
 with zipfile.ZipFile(a.archive) as z:

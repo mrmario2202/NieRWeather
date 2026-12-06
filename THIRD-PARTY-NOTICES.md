@@ -9,8 +9,8 @@ NieRWeather's own code is under the MIT License (see [LICENSE](LICENSE)). It inc
 | MinHook (Tsuda Kageyu and contributors) | 1.3.x | `src/third_party/minhook/` | BSD 2-Clause | [src/third_party/minhook/LICENSE.txt](src/third_party/minhook/LICENSE.txt) |
 | Hacker Disassembler Engine 32/64 (Vyacheslav Patkov), part of MinHook | 2008-2009 | `src/third_party/minhook/src/hde/` | BSD 2-Clause | included in the same LICENSE.txt |
 
-The release ZIP ships this license as `MinHook-LICENSE.txt` next to the DLL, as the BSD license requires for binary
-redistribution.
+The release ZIP ships this license as `MinHook-LICENSE.txt` at the root of the archive (next to `README.md`,
+`LICENSE` and this file), as the BSD license requires for binary redistribution.
 
 `src/third_party/weather_audio.cpp/.h` is NieRWeather's own procedural sound synthesizer (MIT), not third-party code;
 it sits in that folder because it was developed as a self-contained drop-in component.

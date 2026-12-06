@@ -10,7 +10,8 @@ root = pathlib.Path(__file__).resolve().parents[1]
 dll = (root / 'build' / 'NieRWeather.dll').read_bytes()
 commit = subprocess.check_output(['git', '-C', str(root), 'rev-parse', 'HEAD'], text=True).strip()
 manifest = dict(version='0.2.0', commit=commit, builtDllSha256=hashlib.sha256(dll).hexdigest().upper())
-base = {'NieRWeather/NieRWeather.dll': dll, 'README.md': b'fixture', 'MinHook-LICENSE.txt': b'fixture',
+base = {'NieRWeather/NieRWeather.dll': dll, 'README.md': b'fixture', 'LICENSE': b'fixture',
+        'THIRD-PARTY-NOTICES.md': b'fixture', 'MinHook-LICENSE.txt': b'fixture',
         'manifest.json': json.dumps(manifest).encode(),
         'docs/SETTINGS.md': b'fixture', 'docs/TROUBLESHOOTING.md': b'fixture',
         **{f'examples/{n}.ini': b'fixture' for n in ('RegionalWeather', 'Quiet', 'Performance', 'Frequent')}}

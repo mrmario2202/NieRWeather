@@ -31,12 +31,14 @@ Current version: **0.9.0** ([release notes](docs/RELEASE-0.9.0.md), [project sta
 | Desert | Sandstorm | gusting wind, grit |
 | Forest Kingdom | Mist and light drizzle | drizzle on leaves |
 | Flooded City | Sea storm with lightning | storm, surf, thunder |
-| Factory (off by default), Bunker, Tower, Copied City, underground areas | none | none |
+| Factory (off by default; `Factory=1` in `[Zones]`) | Faint dust haze | light dust ambience |
+| Bunker, Tower, Copied City, underground areas | none | none |
 
 - **Weather that comes and goes.** By default a roll happens about every 20 minutes of outdoor play with a 25% chance;
   an event lasts 5-15 minutes and fades in and out over a minute. Showers swell and ease, wind gusts and veers, and
   storms flash more often at their peaks. Weather never starts during cutscenes, movies, hacking, flight-unit
-  sections or menus, and fades out quickly if one begins.
+  sections or menus; it fades out quickly if a cutscene or scripted section begins, and pauses (particles hidden,
+  sound ducked) while a menu is open.
 - **Wet ground and puddles.** Up-facing surfaces darken and turn faintly reflective; puddles grow on flat ground,
   reflect the scene with raindrop ripples, and dry over a few minutes. Raindrops splash on visible ground but not
   indoors or under visible cover.
@@ -57,14 +59,15 @@ The whole weather pass costs roughly 1-1.7 ms of GPU time per frame at 2048x1280
 
 ### Hotkeys
 
-Ignored while Alt, Ctrl or Shift is held; set `Hotkeys=0` to turn them off.
+Active only while the game window is focused and ignored while Alt, Ctrl or Shift is held; set `Hotkeys=0` to turn
+them off.
 
 | Key | Action |
 |---|---|
 | F6 | Show the current local weather and any lingering wetness or snow (silent card) |
 | F7 | Lightning strike straight ahead (for testing) |
 | F8 | Preview another zone's look where you stand (cycles zones, then off) |
-| F9 | Start weather now; press again for storm, snow, clear, then back to the automatic schedule |
+| F9 | Start weather now; press again for storm, snow, clear, then back to the automatic schedule (storm and snow look different from rain only in the City Ruins and Resistance Camp) |
 | F10 | Clear weather |
 | F11 | Cycle debug views |
 

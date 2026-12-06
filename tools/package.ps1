@@ -31,13 +31,15 @@ New-Item -ItemType Directory -Force $docsOut, $examplesOut | Out-Null
 foreach ($d in 'SETTINGS.md','TROUBLESHOOTING.md') { Copy-Item -LiteralPath (Join-Path $root "docs\$d") -Destination $docsOut -Force }
 foreach ($e in 'Frequent.ini','Performance.ini','Quiet.ini','RegionalWeather.ini') { Copy-Item -LiteralPath (Join-Path $root "examples\$e") -Destination $examplesOut -Force }
 Copy-Item -LiteralPath (Join-Path $root 'src\third_party\minhook\LICENSE.txt') -Destination (Join-Path $stage 'MinHook-LICENSE.txt') -Force
+Copy-Item -LiteralPath (Join-Path $root 'LICENSE') -Destination (Join-Path $stage 'LICENSE') -Force
+Copy-Item -LiteralPath (Join-Path $root 'THIRD-PARTY-NOTICES.md') -Destination (Join-Path $stage 'THIRD-PARTY-NOTICES.md') -Force
 $manifest = [ordered]@{ version=$version; commit=$commit; builtDllSha256=(Get-FileHash -LiteralPath $dll).Hash;
     packagedAt=(Get-Date).ToUniversalTime().ToString('o'); validation=$proof }
 $manifest | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $stage 'manifest.json') -Encoding UTF8
 $dist = Join-Path $root 'dist'
 New-Item -ItemType Directory -Force $dist | Out-Null
 $zip = Join-Path $dist "NieRWeather-$version.zip"
-Compress-Archive -LiteralPath (Join-Path $stage 'NieRWeather'),(Join-Path $stage 'README.md'),$docsOut,$examplesOut,(Join-Path $stage 'MinHook-LICENSE.txt'),(Join-Path $stage 'manifest.json') -DestinationPath $zip -Force
+Compress-Archive -LiteralPath (Join-Path $stage 'NieRWeather'),(Join-Path $stage 'README.md'),$docsOut,$examplesOut,(Join-Path $stage 'MinHook-LICENSE.txt'),(Join-Path $stage 'LICENSE'),(Join-Path $stage 'THIRD-PARTY-NOTICES.md'),(Join-Path $stage 'manifest.json') -DestinationPath $zip -Force
 & python (Join-Path $PSScriptRoot 'verify_package.py') $zip --dll $dll
 if ($LASTEXITCODE) { throw 'Release archive verification failed.' }
 Get-Item -LiteralPath $zip | Select-Object FullName,Length
