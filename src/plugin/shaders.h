@@ -771,7 +771,7 @@ PartOut VS_Particles(uint vid : SV_VertexID, uint iid : SV_InstanceID)
     float edge = saturate((1 - max(e.x, max(e.y, e.z))) * 4);
     float dist = length(rel);
     // sand streaks are fast and would smear across the lens, so they fade out further from the camera
-    float nearFade = type > 2.5 ? saturate((dist - 2.5) / 3.0) : saturate((dist - 0.6) / 1.2);
+    float nearFade = type > 2.5 ? saturate((dist - 1.5) / 2.0) : saturate((dist - 0.6) / 1.2);
     o.alpha = edge * nearFade;
     // far snow fills in behind the mid layer and thins into the fog with distance
     if (layer == 2) o.alpha *= saturate((dist - 9.0) / 5.0) * exp(-dist * (gFog.w + 0.01));
@@ -790,7 +790,7 @@ PartOut VS_Particles(uint vid : SV_VertexID, uint iid : SV_InstanceID)
     if (type < 1.5 || type > 2.5)
     {
         // streak along the motion vector
-        float len = (type < 1.5 ? 0.045 : 0.022) * gParticle.w;
+        float len = (type < 1.5 ? 0.045 : 0.040) * gParticle.w;
         c1 = Project(w - vel * len);
         float2 s0 = c0.xy / max(c0.w, 1e-3) * 0.5 * gScreen.xy;
         float2 s1 = c1.xy / max(c1.w, 1e-3) * 0.5 * gScreen.xy;
@@ -798,7 +798,7 @@ PartOut VS_Particles(uint vid : SV_VertexID, uint iid : SV_InstanceID)
         float l = length(d);
         axis = l > 1e-3 ? d / l : float2(0, 1);
         if (l < 2) { c1.xy = c0.xy + axis * 2 * 2 / gScreen.xy * c0.w; }
-        pxSize = type < 1.5 ? clamp(30.0 / max(c0.w, 0.1), 0.7, 2.2) : clamp(16.0 / max(c0.w, 0.1), 0.6, 1.4);
+        pxSize = type < 1.5 ? clamp(30.0 / max(c0.w, 0.1), 0.7, 2.2) : clamp(30.0 / max(c0.w, 0.1), 1.0, 2.6);
     }
     else
     {
@@ -818,7 +818,8 @@ PartOut VS_Particles(uint vid : SV_VertexID, uint iid : SV_InstanceID)
     c.xy += offs * 2 * gScreen.zw * c.w;
     o.pos = c;
     o.viewZ = c.w;
-    if (c0.w < 0.2) o.alpha = 0;   // behind / at the camera
+    // behind / at the camera; a streak tail crossing the near plane would stretch across the screen
+    if (min(c0.w, c1.w) < 0.2) { o.alpha = 0; o.pos = float4(0, 0, -1, 1); }
     return o;
 }
 
@@ -892,9 +893,21 @@ float4 PS_Particles(PartOut i) : SV_Target
     }
     else
     {
+        // sand: the grain colour must differ from what lies behind it after the atmosphere pass, which paints the
+        // same sandy haze (a haze-coloured grain is invisible). gScene is the pre-atmosphere copy, so rebuild the
+        // fogged background here: darker grit over bright haze / sunlit sand, lighter grit over shadowed walls.
         float across = 1 - abs(i.uv.x);
-        a *= across * saturate(i.uv.y * 3) * saturate((1 - i.uv.y) * 3) * 0.2;
-        col = gFog.rgb * float3(1.0, 0.92, 0.80) * (RefLuma() / 0.62) * 0.75;
+        a *= across * saturate(i.uv.y * 3) * saturate((1 - i.uv.y) * 3) * 0.6;
+        float3 haze = gFog.rgb * (RefLuma() / 0.62) * 0.5 * gGrade.y;
+        int2 spx = int2(i.pos.xy);
+        float3 raw = gScene.Load(int3(spx, 0)).rgb;
+        float3 bg = lerp(raw, Luma(raw).xxx, gGrade.x) * gTint.rgb * gGrade.y;
+        float dv = RawDepthAt(i.pos.xy * gScreen.zw);
+        float fogA = gDepthParams.w < 0.5 ? gGrade.z * 0.2
+                   : (IsSky(dv) ? gGrade.z : 1 - exp(-gFog.w * ViewZ(dv) * MistFactor(gCamPosTime.y, WorldPosAt(spx).y)));
+        bg = lerp(raw, lerp(bg, haze, saturate(fogA)), gMisc.x);
+        float r = Luma(bg) / max(Luma(haze), 1e-4);
+        col = haze * float3(1.0, 0.88, 0.70) * lerp(1.7, 0.42, smoothstep(0.35, 0.6, r));
     }
     if (a <= 0.002) discard;
     return float4(col, a);

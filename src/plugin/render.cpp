@@ -145,7 +145,7 @@ struct Renderer {
     ID3D11SamplerState* samp = nullptr;
 
     // openness readback
-    ID3D11Texture2D* openTex = nullptr;             // 1x1 RGBA16F: x openness, y sky/scene brightness reference
+    ID3D11Texture2D* openTex = nullptr;             // 1x1 RGBA32F: x openness, y sky/scene brightness reference
     ID3D11RenderTargetView* openRTV = nullptr;
     ID3D11ShaderResourceView* openSRV = nullptr;
     ID3D11Texture2D* openPrev = nullptr;            // last frame's result: the brightness reference is persistent
@@ -154,6 +154,7 @@ struct Renderer {
     int openFrame = 0, openHead = 0, openPending = 0, openMissed = 0;
     float openness = 1.f;      // smoothed
     float opennessRaw = 1.f;
+    float refLuma = 0.f;       // learned sky brightness reference (diagnostics)
 
     // per-frame tracking (render thread)
     ID3D11Resource* curRT0 = nullptr;           // not AddRef'd (identity only)
@@ -164,7 +165,27 @@ struct Renderer {
     bool injectedThisFrame = false;
     bool skipWeather = false;           // test capture (shotdiff): this frame is drawn without the weather
     bool resetRef = false;              // test: forget the learned sky brightness / openness (relearn from this view)
-    bool sceneBoundThisFrame = false;   // the HDR scene target was bound with the scene depth this frame
+    bool sceneBoundThisFrame = false;   // a scene candidate was bound with the scene depth this frame (diagnostics only)
+    bool sceneDrawnThisFrame = false;   // the HDR scene target received draws with the scene depth this frame
+    // A screen-sized float target bound with the scene depth becomes the scene target only once the game draws into it:
+    // the game also binds such targets before lighting has filled them and after bloom with no draws at all, and the
+    // weather drawn into either is overwritten or never shown.
+    ID3D11Texture2D* pendSceneTex = nullptr;          // not AddRef'd: bound to the context while pending
+    ID3D11RenderTargetView* pendSceneRTV = nullptr;
+    ID3D11DepthStencilView* pendSceneDSV = nullptr;
+    int bindsThisFrame = 0, sceneDrawsThisFrame = 0;
+    int earlyHalfBinds = 0;             // half-size binds after a scene bind but before any scene draw (per status period)
+    bool logInjectNext = true;          // describe the next injection (the first one, and after the loaded rooms change)
+    const void* lastLoggedScene = nullptr;
+    const void* prevLoggedScene = nullptr;
+    double lastSceneLog = 0;
+    uint32_t roomHash = 0;
+    int roomDumps = 0;
+    double roomDumpAt = 0, lastRoomDump = 0;
+    // render health: the weather sound follows the picture (see UpdateRenderHealth)
+    bool drewThisFrame = false;
+    float renderMissing = 0.f;
+    bool renderOk = true;
     bool autoFallback = false;          // Present mode chosen automatically (switches back if the scene shows up)
     int noLinFrames = 0;                // scene frames without a linear depth target
     int cfgDebugView = 0;               // DebugView from the ini (F11 changes stay until the ini value changes)
@@ -214,6 +235,13 @@ struct Renderer {
     bool presentSeen = false;
 } R;
 
+// The pending scene candidate holds references: a ClearState or an unhooked unbind must not leave dangling pointers.
+static void ClearPendingScene() {
+    SafeRelease(R.pendSceneTex);
+    SafeRelease(R.pendSceneRTV);
+    SafeRelease(R.pendSceneDSV);
+}
+
 static void ReleaseSizeDependent() {
     R.envWasActive = false; // the next view may use a different resolution/brightness reference
     SafeRelease(R.bbRTV);
@@ -233,6 +261,8 @@ static void ReleaseSizeDependent() {
     for (int i = 0; i < R.dsvCountN; ++i) SafeRelease(R.dsvCounts[i].res);
     R.dsvCountN = 0;
     R.curRT0 = R.curDSV = nullptr;
+    ClearPendingScene();
+    R.lastLoggedScene = R.prevLoggedScene = nullptr;
 }
 
 // ================================================================== shader compilation
@@ -806,9 +836,11 @@ static void ReadOpenness() {
     while (R.openPending > 0) {
         D3D11_MAPPED_SUBRESOURCE m;
         if (FAILED(R.ctx->Map(R.openStaging[R.openHead], 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m))) break;
-        float v = *(const float*)m.pData;
+        const float* px = (const float*)m.pData;
+        float v = px[0], ref = px[1];
         R.ctx->Unmap(R.openStaging[R.openHead], 0);
         if (std::isfinite(v)) R.opennessRaw = clamp01(v);
+        if (std::isfinite(ref)) R.refLuma = ref;
         R.openHead = (R.openHead + 1) % N;
         --R.openPending;
     }
@@ -833,6 +865,7 @@ static void RenderWeather(ID3D11RenderTargetView* targetRTV, ID3D11Texture2D* ta
     if (targetTex == R.sceneTex && !R.linSRV && ++R.noLinFrames < 300) return;
     if (R.linSRV) R.noLinFrames = 0;
     if (!EnsureSceneCopy(targetTex)) return;
+    R.drewThisFrame = true;
 
     t_inOurCode = true;
     StateBackup sb;
@@ -1083,15 +1116,51 @@ static bool IsFloatColor(DXGI_FORMAT f) {
     return f == DXGI_FORMAT_R11G11B10_FLOAT || f == DXGI_FORMAT_R16G16B16A16_FLOAT || f == DXGI_FORMAT_R32G32B32A32_FLOAT;
 }
 
+// The pending scene candidate received a draw: it is the scene target from now on.
+static void CommitSceneTarget() {
+    if (R.sceneDSV != R.pendSceneDSV) {
+        SafeRelease(R.sceneDSV);
+        R.sceneDSV = R.pendSceneDSV;
+        R.sceneDSV->AddRef();
+    }
+    if (R.sceneTex != R.pendSceneTex) {
+        SafeRelease(R.sceneRTV);
+        SafeRelease(R.sceneTex);
+        R.sceneTex = R.pendSceneTex;
+        R.sceneTex->AddRef();
+        R.sceneRTV = R.pendSceneRTV;
+        R.sceneRTV->AddRef();
+        double now = NowSeconds();
+        // the game ping-pongs between two HDR targets frame to frame: log only a target that is neither of the last two
+        if (R.sceneTex != R.lastLoggedScene && R.sceneTex != R.prevLoggedScene && now - R.lastSceneLog >= 2.0) {
+            R.prevLoggedScene = R.lastLoggedScene;
+            D3D11_TEXTURE2D_DESC d;
+            R.sceneTex->GetDesc(&d);
+            Log("render: scene target -> T%d %ux%u f%d", ResLabel(R.sceneTex), d.Width, d.Height, (int)d.Format);
+            R.lastLoggedScene = R.sceneTex;
+            R.lastSceneLog = now;
+        }
+    } else if (R.sceneRTV != R.pendSceneRTV) {
+        SafeRelease(R.sceneRTV);
+        R.sceneRTV = R.pendSceneRTV;
+        R.sceneRTV->AddRef();
+    }
+    R.sceneDrawnThisFrame = true;
+    ClearPendingScene();
+}
+
 // Injection point: the game renders opaque + transparent geometry into a screen-sized float target with the scene
 // depth bound, then binds a half-resolution target to start bloom. Weather goes into that float target right there,
-// so the game's own bloom, tonemapping and HUD are applied on top.
+// so the game's own bloom, tonemapping and HUD are applied on top. The target must have received draws this frame:
+// a half-size pass between binding it and lighting it (seen as weather that plays but never shows) is not bloom.
 static void OnBind(UINT n, ID3D11RenderTargetView* const* rtvs, ID3D11DepthStencilView* dsv) {
     ID3D11Resource* rt0 = nullptr;
     if (n > 0 && rtvs && rtvs[0]) { rtvs[0]->GetResource(&rt0); rt0->Release(); }
     ID3D11Resource* ds = nullptr;
     if (dsv) { dsv->GetResource(&ds); ds->Release(); }
     LogBind(rt0, dsv);
+    ++R.bindsThisFrame;
+    ClearPendingScene();
 
     if (R.backbuffer && rt0) {
         ID3D11Texture2D* t = nullptr;
@@ -1108,26 +1177,16 @@ static void OnBind(UINT n, ID3D11RenderTargetView* const* rtvs, ID3D11DepthStenc
                     R.linCand = rt0; R.linCand->AddRef(); R.linCandDraws = 0;
                 }
             }
-            if (screen && ds && ds == R.depthTex && IsFloatColor(d.Format) && d.SampleDesc.Count == 1) {
-                if (R.sceneDSV != dsv) {
-                    SafeRelease(R.sceneDSV);
-                    R.sceneDSV = dsv;
-                    R.sceneDSV->AddRef();
-                }
-                if (R.sceneTex != t) {
-                    SafeRelease(R.sceneRTV);
-                    SafeRelease(R.sceneTex);
-                    R.sceneTex = t;
-                    R.sceneTex->AddRef();
-                    R.sceneRTV = rtvs[0];
-                    R.sceneRTV->AddRef();
-                } else if (R.sceneRTV != rtvs[0]) {
-                    SafeRelease(R.sceneRTV);
-                    R.sceneRTV = rtvs[0];
-                    R.sceneRTV->AddRef();
-                }
+            const bool singleRT = n == 1 || !rtvs[1];   // MRT G-buffer passes are not the lit scene
+            if (screen && singleRT && ds && ds == R.depthTex && IsFloatColor(d.Format) && d.SampleDesc.Count == 1) {
+                R.pendSceneTex = t;              // committed by the first draw (OnDraw)
+                R.pendSceneTex->AddRef();
+                R.pendSceneRTV = rtvs[0];
+                R.pendSceneRTV->AddRef();
+                R.pendSceneDSV = dsv;
+                R.pendSceneDSV->AddRef();
                 R.sceneBoundThisFrame = true;
-            } else if (half && !R.injectedThisFrame && R.sceneBoundThisFrame && R.sceneRTV && R.sceneTex) {
+            } else if (half && !R.injectedThisFrame && R.sceneDrawnThisFrame && R.sceneRTV && R.sceneTex) {
                 // only into a scene the game actually rendered this frame (menus can blur a stale buffer)
                 if (R.usePresentMode && R.autoFallback) {
                     R.usePresentMode = R.autoFallback = false;
@@ -1136,8 +1195,15 @@ static void OnBind(UINT n, ID3D11RenderTargetView* const* rtvs, ID3D11DepthStenc
                 if (!R.usePresentMode) {
                     R.injectedThisFrame = true;
                     ++R.sceneFrames;
+                    if (R.logInjectNext) {
+                        R.logInjectNext = false;
+                        Log("render: weather injected at bind #%d into T%d after %d scene draws (half-size T%d %ux%u)", R.bindsThisFrame,
+                            ResLabel(R.sceneTex), R.sceneDrawsThisFrame, ResLabel(rt0), d.Width, d.Height);
+                    }
                     RenderWeather(R.sceneRTV, R.sceneTex);
                 }
+            } else if (half && !R.injectedThisFrame && R.sceneBoundThisFrame && !R.sceneDrawnThisFrame && !IsPausedUI(R.gs)) {
+                ++R.earlyHalfBinds;   // where the weather used to be drawn too early (before lighting filled the target)
             }
             t->Release();
         }
@@ -1149,6 +1215,8 @@ static void OnBind(UINT n, ID3D11RenderTargetView* const* rtvs, ID3D11DepthStenc
 static void OnDraw() {
     if (t_inOurCode) return;
     ++R.logDrawsSinceBind;
+    if (R.pendSceneTex) CommitSceneTarget();
+    if (R.curRT0 && R.curRT0 == R.sceneTex && R.curDSV && R.curDSV == R.depthTex) ++R.sceneDrawsThisFrame;
     if (R.curRT0 && R.curRT0 == R.linCand) ++R.linCandDraws;
     if (R.curDSV) {
         int i = 0;
@@ -1288,7 +1356,7 @@ static float FPuddleNoise(float x, float z) {
 // splash when landing after being airborne. Sound depends on the ground: snow, puddle or damp.
 static void UpdateFootsteps(float dt) {
     FootstepSynth* fs = Footsteps();
-    AudioSetFootstepGain(g_cfg.wetFootsteps ? g_cfg.volume * g_cfg.footstepVolume * R.gameSeGain * (1.f - R.wo.audioDuck) : 0.f);
+    AudioSetFootstepGain(g_cfg.wetFootsteps ? g_cfg.volume * g_cfg.footstepVolume * R.gameSeGain * (R.renderOk ? 1.f - R.wo.audioDuck : 0.f) : 0.f);
     if (!fs || !g_cfg.wetFootsteps) { R.stepHave = false; return; }
     const GameState& gs = R.gs;
     if (!gs.playerValid || IsSuppressed(gs) || IsPausedUI(gs) || dt <= 0.f) { R.stepHave = false; return; }
@@ -1382,6 +1450,45 @@ static void PollHotkeys() {
     }
 }
 
+// Diagnostics for areas that render differently (the frame structure is otherwise dumped once per session): log the
+// full room list when it changes, describe the next injection, and dump a few more frame structures a moment after
+// new rooms load (capped, the dump is ~80 lines).
+static void TrackRooms(double now) {
+    if (R.gs.worldLoaded && R.gs.roomCount > 0) {
+        const int n = R.gs.roomCount < 16 ? R.gs.roomCount : 16;
+        uint32_t h = (uint32_t)n;
+        for (int i = 0; i < n; ++i) h += (uint32_t)R.gs.rooms[i].id * 2654435761u;   // order-independent
+        if (h != R.roomHash) {
+            R.roomHash = h;
+            char list[16 * 5 + 1] = {};
+            int len = 0;
+            for (int i = 0; i < n && len < (int)sizeof(list) - 5; ++i) len += snprintf(list + len, sizeof(list) - len, " %03x", R.gs.rooms[i].id & 0xfff);
+            Log("rooms: %d loaded:%s", R.gs.roomCount, list);
+            R.logInjectNext = true;
+            if (g_cfg.logFrameStructure && R.framesInWorld > 600 && R.roomDumps < 4) R.roomDumpAt = now + 3.0;
+        }
+    }
+    if (R.roomDumpAt > 0 && now >= R.roomDumpAt && R.logFramesLeft == 0 && !IsPausedUI(R.gs) && !IsSuppressed(R.gs)) {
+        R.roomDumpAt = 0;   // waits out loading / menus instead of dropping the dump
+        if (now - R.lastRoomDump >= 20.0) {
+            R.lastRoomDump = now;
+            ++R.roomDumps;
+            R.logFramesLeft = 2;
+            Log("---- frame structure (rooms changed, 2 frames) ----");
+        }
+    }
+}
+
+// Render health: sound only for weather that is on screen. Counts time while the weather should be drawn (active, in
+// the world, not paused or hidden) but the pass did not draw (injection point lost, linear depth missing, scene copy
+// failed); after 0.25 s the sound is ducked until drawing resumes. Brief gaps (a resize re-acquiring depth) pass.
+static bool UpdateRenderHealth(bool expected, bool drew, float dt, float* missing) {
+    if (!expected) return *missing < 0.25f;   // nothing should be drawn: hold the verdict
+    // one long frame (the first after ResizeBuffers / alt-tab can take 0.25 s+) must not trip the gate alone
+    *missing = drew ? 0.f : fminf(*missing + fminf(fmaxf(dt, 0.f), 1.f / 30), 10.f);
+    return *missing < 0.25f;
+}
+
 static void FrameUpdate() {
     double now = NowSeconds();
     float dt = R.lastTime > 0 ? (float)(now - R.lastTime) : 0.f;
@@ -1429,7 +1536,7 @@ static void FrameUpdate() {
         const AlertPhase ph = R.wo.announcePhase;
         const bool ringPhase = ph == AlertPhase::Approaching || ph == AlertPhase::Selected || ph == AlertPhase::Auto;
         const bool lifecyclePhase = ph == AlertPhase::Easing || ph == AlertPhase::Cleared;
-        if (ringPhase || (lifecyclePhase && g_cfg.lifecycleAnnouncementSound))
+        if (R.renderOk && (ringPhase || (lifecyclePhase && g_cfg.lifecycleAnnouncementSound)))
             AudioPlayAlert(g_cfg.volume * g_cfg.announcementVolume * R.gameSeGain);
         Log("announce: %s in %s phase=%d", EventKindName(R.wo.announceKind), ZoneName(R.wo.announceZone), (int)R.wo.announcePhase);
     }
@@ -1458,7 +1565,9 @@ static void FrameUpdate() {
         s->setMasterGain(g_cfg.volume * R.gameEnvGain);
         s->setZoneGain(ZoneWeatherGain(R.wo.zone, g_cfg.zoneWeatherGain));
         s->setShelterDetailGain(g_cfg.shelterDetailVolume);
-        s->setDuck(R.wo.audioDuck, R.wo.audioDuck > 0.5f ? 0.3f : 1.5f);
+        // no sound for weather that is not on screen: the render path lost its injection point / depth / scene copy
+        float duck = fmaxf(R.wo.audioDuck, R.renderOk ? 0.f : 1.f);
+        s->setDuck(duck, duck > 0.5f ? 0.3f : 1.5f);
         s->setMuffle(1.f - R.openness, 1.0f);
         if (R.wo.thunderDelay >= 0.f) AudioScheduleThunder(R.wo.thunderDelay, R.wo.thunderDistance, R.wo.boltX, R.wo.boltZ);
     }
@@ -1492,13 +1601,17 @@ static void FrameUpdate() {
             Log("render: HDR scene injection point not found - switching to Present mode (weather will draw over the HUD)");
         }
     }
+    TrackRooms(now);
     if (now - R.lastStatusLog > 60.0) {
         R.lastStatusLog = now;
         char buf[256];
-        Log("status: world=%d cam=%d pos=(%.0f %.0f %.0f) flags=%08x/%08x rooms=%d(%03x..) openness=%.2f depth=%s mode=%s injected=%d | %s",
+        Log("status: world=%d cam=%d pos=(%.0f %.0f %.0f) flags=%08x/%08x rooms=%d(%03x..) openness=%.2f ref=%.3f depth=%s mode=%s injected=%d earlyHalf=%d render=%s | %s",
             (int)R.gs.worldLoaded, (int)R.gs.cameraValid, R.gs.camPos.x, R.gs.camPos.y, R.gs.camPos.z, R.gs.sta0, R.gs.sta1,
-            R.gs.roomCount, R.gs.roomCount ? R.gs.rooms[0].id : 0, R.openness, R.linSRV ? "yes" : "no",
-            R.usePresentMode ? "present" : "scene", R.sceneFrames, g_weather.DescribeState(buf, sizeof(buf)));
+            R.gs.roomCount, R.gs.roomCount ? R.gs.rooms[0].id : 0, R.openness, R.refLuma, R.linSRV ? "yes" : "no",
+            R.usePresentMode ? "present" : "scene", R.sceneFrames, R.earlyHalfBinds, R.renderOk ? "ok" : "missing",
+            g_weather.DescribeState(buf, sizeof(buf)));
+        R.earlyHalfBinds = 0;
+        Log("particles: vis=%.2f rain=%d snow=%d sand=%d", g_lastParticles.vis, g_lastParticles.rain, g_lastParticles.snow, g_lastParticles.sand);
         Log("player: valid=%d pos=(%.1f %.1f %.1f) | wet system %s, calls %d", (int)R.gs.playerValid, R.gs.playerPos.x, R.gs.playerPos.y, R.gs.playerPos.z, GameWetAvailable() ? "found" : "missing", R.wetCalls);
         if (R.gpuMsN) Log("gpu: weather pass avg %.3f ms, max %.3f ms over %d frames%s", R.gpuMsSum / R.gpuMsN, R.gpuMsMax, R.gpuMsN,
                           R.openMissed ? " (openness readback fell behind)" : "");
@@ -1564,6 +1677,7 @@ static void ProbeLinearDepth() {
 }
 
 static void EndFrame() {
+    ClearPendingScene();   // a candidate never drawn this frame does not carry over
     CollectGpuTiming();
     if (R.linCand && R.linCandDraws > 50) ChooseLinearDepth(R.linCand);
     R.linCandDraws = 0;
@@ -1576,8 +1690,19 @@ static void EndFrame() {
     SafeRelease(R.linCand);
     for (int i = 0; i < R.dsvCountN; ++i) SafeRelease(R.dsvCounts[i].res);
     R.dsvCountN = 0;
+    // after the Present-mode fallback had its chance to draw (a single skipped test-capture frame stays under the limit)
+    const bool expected = R.wo.active && R.gs.cameraValid && !IsPausedUI(R.gs) && !IsSuppressed(R.gs);
+    const bool ok = UpdateRenderHealth(expected, R.drewThisFrame, R.frameDt, &R.renderMissing);
+    if (ok != R.renderOk) {
+        R.renderOk = ok;
+        if (ok) Log("render: weather drawing again - sound restored");
+        else Log("render: weather not drawn for %.2f s (injection point / depth / scene copy) - sound ducked", R.renderMissing);
+    }
+    R.drewThisFrame = false;
     R.injectedThisFrame = false;
     R.sceneBoundThisFrame = false;
+    R.sceneDrawnThisFrame = false;
+    R.bindsThisFrame = R.sceneDrawsThisFrame = 0;
     if (R.logFramesLeft > 0) { Log("  [frame] draws=%d | PRESENT", R.logDrawsSinceBind); --R.logFramesLeft; DumpSlotCounters(R.ctx); }
     else if (g_cfg.countContextCalls && (R.openFrame % 300) == 5) DumpSlotCounters(R.ctx);
     R.logDrawsSinceBind = 0;

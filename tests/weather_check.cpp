@@ -351,5 +351,22 @@ int main() {
           "clear status accurately retains both lingering surface states");
     AlertText(Zone_Desert,EventKind::Snow,&place,&body,AlertPhase::Status,&actual,0,0);
     check(std::wcscmp(body,L"Current: Clear.")==0,"invisible/faded precipitation does not become a false snow status");
+    // The access-point map flies the camera over other regions while paused: the zone (and its sound) must hold.
+    {
+        g_cfg = Config{}; g_cfg.chance = 0;
+        WeatherSystem travel; travel.Init(); travel.Force(EventKind::Normal);
+        auto city = tick(travel, gs, 200);
+        check(city.zone == Zone_CityRuins, "travel fixture starts in the City");
+        auto map = gs; map.sta0 = sta::PAUSE | sta::Bit(20); map.playerValid = false;
+        map.camPos = {-175.1f, 1750.f, 20.8f};   // map camera above the Desert
+        for (int i = 0; i < 60; ++i) {
+            auto o = travel.Update(map, 0.1f, 1.f);
+            check(o.zone == Zone_CityRuins && !o.audioChanged, "paused map camera does not switch the zone or its sound");
+        }
+        auto back = travel.Update(gs, 0.1f, 1.f);
+        check(back.zone == Zone_CityRuins && !back.audioChanged, "unpausing in place keeps the zone");
+        auto desert2 = gs; desert2.playerPos = {-175.1f, 11.8f, 20.8f}; desert2.camPos = desert2.playerPos;
+        check(tick(travel, desert2, 20).zone == Zone_Desert, "unpaused travel still changes the zone");
+    }
     std::puts("PASS: scheduling, regions, unusual weather looks, lifecycle, pause, cutscenes and clearing");
 }

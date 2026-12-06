@@ -86,5 +86,39 @@ int main() {
     nw::g_thunderAt=1.f;nw::g_outputReady.store(false);
     nw::AudioTick(.01f,0,0,1,0);
     check(nw::g_thunderAt<0,"unavailable output drops delayed render-thread thunder");
-    printf("PASS: final mix safety; stressed raw peak %.3f protected %.3f\n", rawPeak, safePeak);
+
+    // Focus mute: losing the foreground ramps the device mix to exact silence in 120 ms without steps; regaining it
+    // ramps back. The real probe is swapped for a fake so the result does not depend on this console's focus.
+    static bool fakeFocus = true;
+    nw::g_focusProbe = [] { return fakeFocus; };
+    nw::g_focusGainCur = 1.f; nw::g_focusLast = true;
+    const float maxStep = 1.f / (0.12f * 48000.f) + 1e-6f;
+    auto focusBlocks = [&](int blocks, float* last) {
+        float prev = *last;
+        for (int b = 0; b < blocks; ++b) {
+            for (float& x : buf) x = 0.5f;
+            nw::ApplyFocusGain(buf, 480);
+            for (int f = 0; f < 480; ++f) {
+                const float g = buf[2 * f] / 0.5f;
+                check(buf[2 * f] == buf[2 * f + 1], "focus gain is the same on both channels");
+                check(fabsf(g - prev) <= maxStep, "focus gain ramps without steps (no clicks)");
+                prev = g;
+            }
+        }
+        *last = prev;
+    };
+    float g = 1.f;
+    focusBlocks(3, &g);
+    check(g == 1.f && nw::g_focused.load(), "focused: mix passes unchanged");
+    fakeFocus = false;
+    focusBlocks(11, &g);
+    check(g > 0.f, "120 ms ramp: still fading after 110 ms");
+    focusBlocks(3, &g);   // 140 ms: the ramp (12 blocks, +-1 sample of float rounding) is over
+    for (float x : buf) check(x == 0.f, "unfocused: device mix is exact silence after the ramp");
+    check(!nw::g_focused.load() && nw::g_focusGain.load() == 0.f, "focus state reported for diagnostics");
+    fakeFocus = true;
+    focusBlocks(14, &g);
+    for (float x : buf) check(x == 0.5f, "refocused: mix restored after the ramp");
+    nw::g_focusProbe = nw::ProcessHasForeground;
+    printf("PASS: final mix safety; stressed raw peak %.3f protected %.3f; focus mute ramp\n", rawPeak, safePeak);
 }

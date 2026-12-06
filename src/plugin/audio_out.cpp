@@ -174,7 +174,46 @@ static void DiscardTransientAudio() {
     g_transientDiscardCount.fetch_add(1);
 }
 
-// ---- mod-only audio dump: taps the final mix (post synth/footsteps/alert/ProtectMix) into a WAV.
+// ---- focus mute: the game silences itself when it loses the foreground; mod audio follows. Checked on the audio
+// worker (driven by XAudio2 buffer completion), so it works even while the game stops presenting. A process check
+// survives window re-creation and counts in-process overlays as focused; no foreground window (lock screen, UAC) mutes.
+static bool ProcessHasForeground() {
+    DWORD pid = 0;
+    // GetGUIThreadInfo(0) asks the system for the foreground thread's active window; Special K detours
+    // GetForegroundWindow (and may report the game as foreground in background-render mode), not this call.
+    GUITHREADINFO gti{};
+    gti.cbSize = sizeof(gti);
+    // No fallback: failure (secure desktop, elevated foreground window) or no active window means not us.
+    HWND fg = GetGUIThreadInfo(0, &gti) ? gti.hwndActive : nullptr;
+    if (fg) GetWindowThreadProcessId(fg, &pid);
+    return pid == GetCurrentProcessId();
+}
+static bool (*g_focusProbe)() = ProcessHasForeground;   // offline checks substitute a fake
+static float g_focusGainCur = 1.f;                      // worker-owned
+static bool g_focusLast = true;
+static std::atomic<bool> g_focused{true};               // diagnostics only
+static std::atomic<float> g_focusGain{1.f};
+static void ApplyFocusGain(float* s, uint32_t frames) {
+    const bool focused = g_focusProbe();
+    if (focused != g_focusLast) {
+        g_focusLast = focused;
+        g_focused.store(focused);
+        Log(focused ? "audio: game regained focus - mod audio resumes" : "audio: game lost focus - mod audio muted");
+    }
+    const float target = focused ? 1.f : 0.f, step = 1.f / (0.12f * kRate);   // 120 ms ramp, no clicks
+    if (g_focusGainCur == target) {
+        if (target == 0.f) memset(s, 0, frames * 2 * sizeof(float));
+    } else {
+        for (uint32_t f = 0; f < frames; ++f) {
+            g_focusGainCur = target > g_focusGainCur ? fminf(target, g_focusGainCur + step) : fmaxf(target, g_focusGainCur - step);
+            s[2 * f] *= g_focusGainCur;
+            s[2 * f + 1] *= g_focusGainCur;
+        }
+    }
+    g_focusGain.store(g_focusGainCur, std::memory_order_relaxed);
+}
+
+// ---- mod-only audio dump: taps the final mix (post synth/footsteps/alert/ProtectMix, before the focus mute) into a WAV.
 // Audio worker is the single producer (lock-free SPSC ring, no I/O or allocation); a writer thread drains.
 // Format: IEEE float32, 2 ch, 48 kHz, 56-byte header (fmt + fact + data).
 static constexpr uint64_t kDumpRing = 1u << 18;   // floats (~2.7 s), power of two
@@ -370,12 +409,17 @@ void AudioDumpStop() {
     while (g_dumpBusy.load(std::memory_order_acquire)) Sleep(5);
 }
 
+static void RenderMix(float* buf, uint32_t frames) {
+    g_synth->render(buf, frames);
+    MixFootsteps(buf, frames);
+    MixAlert(buf, frames);
+    ProtectMix(buf, frames * 2);
+    DumpTap(buf, frames);          // mod-only capture = what a focused player hears, independent of focus
+    ApplyFocusGain(buf, frames);   // device output only
+}
+
 static HRESULT Submit(int i) {
-    g_synth->render(g_buf[i], kFrames);
-    MixFootsteps(g_buf[i], kFrames);
-    MixAlert(g_buf[i], kFrames);
-    ProtectMix(g_buf[i], kFrames * 2);
-    DumpTap(g_buf[i], kFrames);
+    RenderMix(g_buf[i], kFrames);
     XAUDIO2_BUFFER b = {};
     b.AudioBytes = kFrames * 2 * sizeof(float);
     b.pAudioData = (const BYTE*)g_buf[i];
@@ -507,8 +551,9 @@ void AudioInjectOutputFault() {
 }
 
 void AudioLogStatus() {
-    Log("cmd: audio running=%d ready=%d generation=%u recoveries=%u error=0x%08lx discards=%u",
-        (int)g_run.load(), (int)g_outputReady.load(), g_outputGeneration.load(), g_recoveryCount.load(), g_error.load(), g_transientDiscardCount.load());
+    Log("cmd: audio running=%d ready=%d generation=%u recoveries=%u error=0x%08lx discards=%u focused=%d focusGain=%.2f",
+        (int)g_run.load(), (int)g_outputReady.load(), g_outputGeneration.load(), g_recoveryCount.load(), g_error.load(), g_transientDiscardCount.load(),
+        (int)g_focused.load(), g_focusGain.load(std::memory_order_relaxed));
 }
 
 wxa::WeatherSynth* Synth() { return g_synth; }

@@ -136,6 +136,36 @@ int main() {
         run.store(false); prod.join();
     }
 
+    // The dump taps the mix before the focus mute: while the game is not the foreground app the device buffers go
+    // silent, but the mod-only capture still records the weather (automation drives the game unfocused).
+    {
+        static wxa::WeatherSynth synth(48000.f);
+        synth.setWeather(wxa::Weather::HeavyStorm, 0.9f, 0.f); synth.setMasterGain(1.f);
+        nw::g_synth = &synth;
+        nw::g_focusProbe = [] { return false; };
+        nw::g_focusGainCur = 1.f; nw::g_focusLast = true;
+        DeleteFileW(FilePath(L"focus.wav").c_str());
+        require(nw::AudioDumpStart(L"focus.wav", 10.f), "start focus dump");
+        float out[nw::kFrames * 2];
+        double device = 0;
+        for (int b = 0; b < 40; ++b) {
+            nw::RenderMix(out, nw::kFrames);
+            if (b >= 14) for (float v : out) device += fabsf(v);   // the 120 ms ramp is over
+            Sleep(1);
+        }
+        nw::AudioDumpStop();
+        require(device == 0, "unfocused: device buffers are exact silence after the ramp");
+        require(ReadWav(FilePath(L"focus.wav"), s) && s.size() == 40 * nw::kFrames * 2, "focus dump kept every frame");
+        double sq = 0; size_t n = 0;
+        for (size_t i = 14 * nw::kFrames * 2; i < s.size(); ++i) { sq += (double)s[i] * s[i]; ++n; }
+        const double rms = sqrt(sq / n);
+        printf("focus mute: device silent, dump RMS %.4f\n", rms);
+        require(rms > 1e-3, "dump records the mod mix while the device output is muted");
+        nw::g_focusProbe = nw::ProcessHasForeground;
+        nw::g_focusGainCur = 1.f; nw::g_focusLast = true;
+        nw::g_synth = nullptr;
+    }
+
     // across a real muted device recovery
     nw::g_dumpRec.store(false);
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);

@@ -432,17 +432,20 @@ WeatherOutput WeatherSystem::Update(const GameState& gs, float dt, float opennes
     if (dt > 0.1f) dt = 0.1f;
     if (dt < 0.f) dt = 0.f;
 
-    // zone under the player (camera as a fallback), committed only after it has held for a moment
-    int raw = Zone_None;
-    if (gs.cameraValid) raw = gs.playerValid ? ZoneAt(gs.playerPos.x, gs.playerPos.z) : ZoneAt(gs.camPos.x, gs.camPos.z);
-    if (raw == Zone_None || stableZone_ == Zone_None) { stableZone_ = raw; zoneHold_ = 0.f; }
-    else if (raw != stableZone_) { if ((zoneHold_ += dt) > 1.5f) { stableZone_ = raw; zoneHold_ = 0.f; } }
-    else zoneHold_ = 0.f;
+    // zone under the player (camera as a fallback), committed only after it has held for a moment. Held while paused:
+    // the access-point map flies the camera over other regions, which would switch the sound under the menu.
+    bool paused = IsPausedUI(gs);
+    if (!paused) {
+        int raw = Zone_None;
+        if (gs.cameraValid) raw = gs.playerValid ? ZoneAt(gs.playerPos.x, gs.playerPos.z) : ZoneAt(gs.camPos.x, gs.camPos.z);
+        if (raw == Zone_None || stableZone_ == Zone_None) { stableZone_ = raw; zoneHold_ = 0.f; }
+        else if (raw != stableZone_) { if ((zoneHold_ += dt) > 1.5f) { stableZone_ = raw; zoneHold_ = 0.f; } }
+        else zoneHold_ = 0.f;
+    }
     int zone = stableZone_;
     if (previewZone_ > 0 && zone != Zone_None) zone = previewZone_;
     bool zoneOn = zone != Zone_None && g_cfg.zoneEnabled[zone];
     bool suppressed = IsSuppressed(gs) || !zoneOn;
-    bool paused = IsPausedUI(gs);
 
     if (gs.sta0 != lastSta0_ || gs.sta1 != lastSta1_) {
         Log("status flags %08x %08x  suppressed=%d paused=%d", gs.sta0, gs.sta1, (int)IsSuppressed(gs), (int)paused);

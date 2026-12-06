@@ -139,6 +139,79 @@ static void checkShotDecode() {
     puts("PASS: screenshot decode (8-bit, 10-bit, half float scRGB to SDR, unsupported rejected)");
 }
 
+// Injection point, replayed from the City frame structure (log of 2026-11-21) plus the two ways the Resistance Camp
+// lost the weather: a half-size pass between binding the HDR target and lighting it, and a float target bound with
+// the scene depth but never drawn (T26 after bloom) taking over as the "scene" target.
+static void checkInjectionPoint() {
+    auto make = [](UINT w, UINT h, DXGI_FORMAT fmt, UINT bind) {
+        D3D11_TEXTURE2D_DESC d = {};
+        d.Width = w; d.Height = h; d.MipLevels = d.ArraySize = d.SampleDesc.Count = 1;
+        d.Format = fmt; d.Usage = D3D11_USAGE_DEFAULT; d.BindFlags = bind;
+        ID3D11Texture2D* t = nullptr;
+        check(SUCCEEDED(R.dev->CreateTexture2D(&d, nullptr, &t)), "create injection fixture texture");
+        return t;
+    };
+    auto view = [](ID3D11Texture2D* t) {
+        ID3D11RenderTargetView* v = nullptr;
+        check(SUCCEEDED(R.dev->CreateRenderTargetView(t, nullptr, &v)), "create injection fixture view");
+        return v;
+    };
+    const DXGI_FORMAT f16 = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    R.backbuffer = make(16, 16, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_RENDER_TARGET);
+    auto* depth = make(16, 16, DXGI_FORMAT_D24_UNORM_S8_UINT, D3D11_BIND_DEPTH_STENCIL);
+    ChooseDepth(depth);
+    ID3D11DepthStencilView* dsv = nullptr;
+    check(SUCCEEDED(R.dev->CreateDepthStencilView(depth, nullptr, &dsv)), "create injection depth view");
+    auto *scene = make(16, 16, f16, D3D11_BIND_RENDER_TARGET), *late = make(16, 16, f16, D3D11_BIND_RENDER_TARGET);
+    auto *other = make(16, 16, f16, D3D11_BIND_RENDER_TARGET), *half = make(8, 8, f16, D3D11_BIND_RENDER_TARGET);
+    auto *vScene = view(scene), *vLate = view(late), *vOther = view(other), *vHalf = view(half);
+    R.wo = WeatherOutput{};   // inactive: RenderWeather returns before drawing, only the injection decision is tested
+    const int framesBefore = R.sceneFrames;
+    for (int frame = 0; frame < 2; ++frame) {
+        OnBind(1, &vScene, dsv);                    // bound before shadows / lighting, no draws yet
+        OnBind(1, &vHalf, nullptr); OnDraw();       // a half-size pass before the scene is lit
+        check(!R.injectedThisFrame && R.sceneFrames == framesBefore + frame, "no injection before the scene received draws");
+        check(R.earlyHalfBinds == frame + 1, "early half-size bind counted for the status line");
+        OnBind(1, &vOther, nullptr); OnDraw();      // lighting passes (no scene depth)
+        OnBind(1, &vScene, dsv); OnDraw(); OnDraw(); // forward geometry into the scene with its depth
+        check(R.sceneTex == scene && R.sceneDrawnThisFrame && R.sceneDrawsThisFrame == 2, "drawn target committed as the scene");
+        OnBind(1, &vOther, nullptr); OnDraw();
+        OnBind(1, &vScene, dsv); OnDraw();
+        OnBind(1, &vHalf, nullptr); OnDraw();       // bloom starts: inject here
+        check(R.injectedThisFrame && R.sceneFrames == framesBefore + frame + 1, "exactly one injection, at the bloom bind");
+        OnBind(1, &vHalf, nullptr); OnDraw();
+        check(R.sceneFrames == framesBefore + frame + 1, "no second injection in a frame");
+        OnBind(1, &vLate, dsv);                     // T26: float + scene depth, never drawn
+        OnBind(1, &vOther, nullptr); OnDraw();
+        check(R.sceneTex == scene && R.sceneRTV == vScene, "an undrawn float target never replaces the scene target");
+        EndFrame();
+        check(!R.sceneDrawnThisFrame && !R.injectedThisFrame && R.bindsThisFrame == 0, "per-frame injection state reset");
+    }
+    // a resize drops a pending candidate along with everything else
+    OnBind(1, &vScene, dsv);
+    check(R.pendSceneTex == scene, "candidate pending until drawn");
+    ReleaseSizeDependent();
+    check(!R.pendSceneTex && !R.sceneTex && !R.sceneRTV && !R.sceneDSV, "resize clears the scene target and candidate");
+    R.earlyHalfBinds = 0;
+    for (IUnknown* p : {(IUnknown*)vScene, (IUnknown*)vLate, (IUnknown*)vOther, (IUnknown*)vHalf, (IUnknown*)scene, (IUnknown*)late,
+                        (IUnknown*)other, (IUnknown*)half, (IUnknown*)dsv, (IUnknown*)depth}) p->Release();
+
+    // render health: sound ducks only after the weather has gone undrawn for a quarter second while it should show
+    float missing = 0;
+    check(UpdateRenderHealth(true, true, 1.f / 60, &missing) && missing == 0, "drawn frames are healthy");
+    for (int i = 0; i < 5; ++i) check(UpdateRenderHealth(true, false, 1.f / 60, &missing), "a few missed frames (resize) pass");
+    missing = 0;
+    check(UpdateRenderHealth(true, false, 0.25f, &missing), "one long undrawn frame after a resize passes");
+    for (int i = 0; i < 3; ++i) check(UpdateRenderHealth(true, false, 1.f / 60, &missing), "long frame + a few short misses pass");
+    check(UpdateRenderHealth(true, true, 1.f / 60, &missing) && missing == 0, "drawing again resets");
+    for (int i = 0; i < 60; ++i) UpdateRenderHealth(true, false, 1.f / 60, &missing);
+    check(!UpdateRenderHealth(true, false, 1.f / 60, &missing), "a second without drawing ducks the sound");
+    check(!UpdateRenderHealth(false, false, 1.f / 60, &missing), "menus / clear weather hold the verdict");
+    check(UpdateRenderHealth(true, true, 1.f / 60, &missing), "the first drawn frame restores the sound");
+    check(UpdateRenderHealth(false, false, 1.f / 60, &missing), "holding a healthy verdict");
+    puts("PASS: injection after scene draws only, once per frame, undrawn targets ignored; render health gate");
+}
+
 int main() {
     checkLocalModelOfSpecialKDummyClass();
     checkShotDecode();
@@ -240,6 +313,7 @@ int main() {
     check(*(const UINT*)mapped.pData == 7, "state restore preserves append counter");
     R.ctx->Unmap(readback, 0); R.ctx->ClearState();
     readback->Release(); counter->Release(); uav->Release(); append->Release(); colourView->Release(); colour->Release();
+    checkInjectionPoint();
     checkShaderClasses();
     SafeRelease(R.ctx); SafeRelease(R.dev);
     puts("PASS: WARP resource lifetime, resize/replacement cleanup, OM UAV binding and append counter");
