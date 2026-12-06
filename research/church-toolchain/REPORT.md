@@ -3,18 +3,17 @@
 Status: WORK IN PROGRESS (resumed run, 2026-11-08). Sections are filled incrementally.
 
 Prior-run artifacts reused (all under this folder):
-- downloads/: clones of ArthurHeitmann F-SERVO, NierDocs, nier_cli, NierAutoRebuild, rusty_platinum_utils; WoefulWolf NieR2Blender2NieR, wax, kajiki-mod, ocular-rs, tether-rs, Automata_MCD_Patcher; DevolasRevenge DevolasReincarnation, EFXRadarNieR, NieRCameraGen; Brolijah YACpkTool; F-SERVO wiki, N2B2N wiki; F-SERVO v1.4.13 release 7z (+ extracted, NOT run).
+- downloads/ (not in the repository): clones of ArthurHeitmann F-SERVO, NierDocs, nier_cli, NierAutoRebuild, rusty_platinum_utils; WoefulWolf NieR2Blender2NieR, wax, kajiki-mod, ocular-rs, tether-rs, Automata_MCD_Patcher; DevolasRevenge DevolasReincarnation, EFXRadarNieR, NieRCameraGen; Brolijah YACpkTool; F-SERVO wiki, N2B2N wiki; F-SERVO v1.4.13 release 7z (+ extracted, NOT run).
 - scripts/: self-written read-only readers (nier_formats.py: CPK/CRILAYLA/DAT/PAK/YAX/BXM), list_cpk.py, extract_selected.py, exe_strings.py.
-- extracted/: CPK listings (data000/002/010/012/100), extracted r100/r120 .eff, core_hap.pak (phase/script XML), exe string dumps.
+- extracted/ (not in the repository): CPK listings (data000/002/010/012/100), extracted r100/r120 .eff, core_hap.pak (phase/script XML), exe string dumps.
 
 (Findings below.)
 
 ---
-## 1. Who is who (Church mod team) — CONFIRMED
+## 1. Church mod team and tools
 
-- "The NieR:Automata Church" (released 2022-09-06, began as the "sadfutago" hoax) was made by **DevolasRevenge** (map/environment design), **Woeful_Wolf** (Blender tools/add-ons for all new assets) and **RaiderB** (scripting tools). Sources: Wikipedia "The Nier: Automata Church", GamesRadar interview, PC Gamer.
-- **RaiderB = GitHub ArthurHeitmann** (high confidence, verified in source): F-SERVO README "My Discord name: @raiderbv"; N2B2N `blender_manifest.toml` maintainer = "Woeful_Wolf & RaiderB" and ArthurHeitmann is a contributor (fork of Nier2Blender2NieR in his account; NierDocs README links N2B2N as related project).
-- RaiderB's releases (all read in downloads/):
+- "The NieR:Automata Church" (released 2022-09-06) was made by **DevolasRevenge** (map/environment design), **Woeful_Wolf** (Blender tools/add-ons for all new assets) and **RaiderB** (scripting tools), as reported by Wikipedia, GamesRadar and PC Gamer. The sections below summarise their public tool releases.
+- Scripting tools (all read in downloads/):
   - **F-SERVO** ("File and Scripts EditoR Version One", Flutter GUI) — DAT/DTT, PAK/YAX/XML quest scripts, BIN (mruby), BXM, WTA/WTP/WTB, BNK/WEM/WAI/WSP audio, TMD/MCD/SMD, FTB, CPK *extract only*, saves, EST effects. Latest Automata release **v1.4.13 (2025-10-18)**; repo last push 2026-01-18 (unreleased fixes). This is the successor to the old "Nier Scripts Editor"/pakScriptTools.
   - **NierDocs** (last commit 2026-07-12) — XML/HAP scripting doc, Ruby scripting doc, cpk/dat contents lists, map-area list, effects notes, 010 Editor binary templates (incl. NierA_EST.bt, NierA_PAK.bt, NierA_YAX.bt, NierA_BXM.bt), data-mining results (ActionCodes.json: 106 HAP action types; AllLabels.json: 691 command/condition labels; XmlScriptingSchema.xml), deprecated python tools (pakScriptTools, bxmScriptTools, datRepacker, effEstTools/estParse.py, NierSarBlenderTools).
   - **nier_cli** v1.4.0 (2023-12-22, CLI, Dart): extract CPK; extract+repack DAT, PAK, BXM, YAX, Ruby BIN, BNK, WEM/WAV. **No CPK repack.**
@@ -29,7 +28,7 @@ Prior-run artifacts reused (all under this folder):
     - Blender 5.0 renamed `bpy.data.grease_pencils_v3` -> `bpy.data.grease_pencils`; N2B2N bxm/importer/clpImporter.py:381 uses `grease_pencils_v3` for >= 4.3 -> CLP cloth visualisation breaks.
     - `Mesh.vertex_colors` (deprecated since 3.2) and `Material.blend_method` (deprecated 4.2) are still used; not confirmed removed in 5.0 but risky.
     - WMB/DAT/DTT/COL/LAY and XML-sync code paths likely still work on 5.x but are untested; no GitHub issue about Blender 5 exists (search 2026-11-08).
-  - **Safest Blender: 4.5 LTS portable zip** (>= 4.2 min, legacy Action API still present, grease_pencils_v3 name valid, last 4.x LTS). 4.2 LTS is the fallback. Run it portable (unzip anywhere; create a `portable` folder next to blender.exe — in 4.2+ the folder is named `portable`) so add-ons/config never touch the user's Blender 5.2 profile in %APPDATA%\Blender Foundation.
+  - **Safest Blender: 4.5 LTS portable zip** (>= 4.2 min, legacy Action API still present, grease_pencils_v3 name valid, last 4.x LTS). 4.2 LTS is the fallback. Run it portable (unzip anywhere; create a `portable` folder next to blender.exe — in 4.2+ the folder is named `portable`) so add-ons/config never touch an existing Blender 5.x profile.
   - F-SERVO wiki still says "use the custom_bones branch" — outdated; master has since absorbed it (branches still listed: cam_mot_import, custom_bones, datEditingUpdates, dev, master, newLayVisualization). Use master.
   - Optional release assets: `assetLib_v1.0.0` (pre-imported asset library, textures 0.3-4 GB) and `worldMap_v1.0.0` (world_lite.7z 587 MB / world_original.7z 989 MB) — useful for placing weather-area boxes in 3D.
 - **wax** ("Wolf's Automata eXtensions") — repo is EMPTY (single "Initial commit" 2024-10-27, README only). Nothing usable.
@@ -70,10 +69,10 @@ Where scripts live / when active (F-SERVO wiki, verified in CPK listings): `core
 
 ### 5.1 nier-mod-loader facts (source read + local binary checks)
 - Installed `d3d11.dll` = **nier-mod-loader v1.1** (2023-04-21 `mod_loader.dll`, 951,808 bytes, identical size; verified). No commits since 2023-09-28; no 2026 update.
-- Paths (src/lib.rs): the init thread waits until the process CWD ends with `data`, then uses `.\mods\plugins\**\*.dll`, `.\mods\cpks\**\*.cpk` and **`.\mods\config.ini`**, i.e. `<game>\data\mods\config.ini` (the README's "data\config.ini" is wrong). No `data\mods` and no config file exist now, so the loader has never completed a run with mods on this install (verified, read-only listing).
+- Paths (src/lib.rs): the init thread waits until the process CWD ends with `data`, then uses `.\mods\plugins\**\*.dll`, `.\mods\cpks\**\*.cpk` and **`.\mods\config.ini`**, i.e. `<game>\data\mods\config.ini` (the README's "data\config.ini" is wrong).
 - CPKs are mounted by calling a hard-coded game function at RVA **0x86AD60** (`LoadCPKFromPath`, arg = path without extension) from a detour on RVA **0x281FD0** (`SteamLoadDLCCPK`, the main-menu DLC mount). Both constants are present in the installed d3d11.dll. **In the 2026 exe (TimeDateStamp 2026-10-09) neither RVA is a function start in .pdata; both land mid-function** (scripts/check_loader_offsets.py, verified locally). So **CPK mounting is broken on build 25901062, and installing the detour at a mid-function address will likely crash at the main menu.** High confidence.
 - Hooks are only installed when at least one CPK is enabled, and LATE plugins are only loaded from inside that hook. So with zero CPKs the loader stays safe, **EARLY plugins still load** (dll-syringe injection by process name; no offsets), and **LATE plugins never load** (on any build). Ship the weather DLL as `EARLY`, and ship **no** mod CPKs unless our own DLL re-implements mounting via a signature-scanned LoadCPK function (coordinate with the runtime-state topic).
-- Practical content delivery today = **loose files** in `data\<dir>\...` (the game's own override path; loads last). The user already relies on this: data-inventory/inventory/loose_vs_cpk.tsv shows 139 loose ba/bg/wd* DATs with modified `.col` files. Loose-file loading on the 2026 build is assumed, not verified (game not launched).
+- Practical content delivery today = **loose files** in `data\<dir>\...` (the game's own override path; loads last). Loose-file loading on the 2026 build is assumed, not verified (game not launched).
 
 ### 5.2 CPK building tools (if/when a CPK is needed)
 - Game CPKs (verified with scripts/nier_formats.py): `CpkMode 1` (TOC with file names, no ITOC/GTOC), `Align 2048`, ETOC present, `Codec 0`, files uncompressed or per-file CRILAYLA, built with "CPKMC2.49.32, DLL3.24.00" (CRI CPK Maker). Any mode-1 writer should be accepted.

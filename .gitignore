@@ -15,3 +15,34 @@ __pycache__/
 thirdparty/
 *.state
 *.state.tmp
+
+# Local runtime files written next to the plugin (never commit personal settings or test state)
+*.log
+NieRWeather.ini
+NieRWeather.cmd
+NieRWeather.hlsl
+devtools.enable
+shots/
+audiodump/
+*.bmp
+
+# Research outputs derived from the game's own files (regenerate locally)
+research/**/inventory/
+research/**/work/
+research/**/*.dll
+research/**/*.lib
+
+# Local tooling and editor/agent files
+.vs/
+.vscode/
+.idea/
+.claude/
+CLAUDE.md
+*.tmp
+Thumbs.db
+desktop.ini
+/screenshot*.png
+
+# owner-local workflow files
+AGENTS.md
+tools/check_usage.py
