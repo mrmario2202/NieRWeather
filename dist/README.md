@@ -2,4 +2,4 @@
 
 Build and installation instructions, settings and current features are in the [project README](../README.md).
 
-`tools/package.ps1` creates the versioned release ZIP here after current-source validation. Generated DLLs/ZIPs are ignored by Git. Release notes are in [docs/](../docs/) (`RELEASE-*.md`).
+`tools/package.ps1` creates the versioned release ZIP here after current-source validation. Generated DLLs/ZIPs are ignored by Git. The changelog is in [CHANGELOG.md](../CHANGELOG.md).

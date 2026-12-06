@@ -1,5 +1,7 @@
 ﻿#include "game.h"
+#ifdef NIERWEATHER_DEVTOOLS
 #include "dbgflags.h"
+#endif
 #include <cstring>
 #include <vector>
 
@@ -127,6 +129,7 @@ bool GameInit() {
         Log("signature Volume Voice/Environment %s", g_volVoice && g_volEnv ? "OK" : "not found");
     }
 
+#ifdef NIERWEATHER_DEVTOOLS
     // optional: access-point menu state for verified fast travel (layout verified on one build only)
     g_apMenu = Resolve("AccessPointMenu", "48 83 EC 28 48 8D 0D ? ? ? ? E8 C0 85 77 00", 7, 4, kApDialogText + 2 * (kApDialogChars + 1));
     g_apListVtable = (uintptr_t)Resolve("AccessPointMenu list vtable",
@@ -136,6 +139,7 @@ bool GameInit() {
                           nt->FileHeader.TimeDateStamp);
         g_apMenu = nullptr;
     }
+#endif
 
     bool ok = g_sta && g_roomSlots && g_cameraGame && g_worldLoaded;
     Log(ok ? "game signatures OK" : "game signatures FAILED - weather disabled (unsupported game build?)");
@@ -168,6 +172,7 @@ static bool Finite(const float4x4& m) {
 
 static void ReadCamera(GameState* s);
 
+#ifdef NIERWEATHER_DEVTOOLS
 bool GameSetDebugFlag(uint32_t byteOff, uint32_t mask, bool on) {
     if (!g_sta || byteOff >= 0x100 || (byteOff & 3) || !mask) return false;
     volatile LONG* w = (volatile LONG*)((uint8_t*)g_sta + byteOff);
@@ -215,6 +220,7 @@ bool GameApPatchSet(bool on) {
     FlushInstructionCache(GetCurrentProcess(), t, 4);
     return true;
 }
+#endif  // NIERWEATHER_DEVTOOLS
 
 bool GameReadState(GameState* s) {
     *s = GameState{};
@@ -280,6 +286,7 @@ static void ReadCamera(GameState* s) {
     }
 }
 
+#ifdef NIERWEATHER_DEVTOOLS
 bool GameTeleport(float x, float y, float z) {
     if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) return false;
     if (!g_cameraGame) return false;
@@ -288,6 +295,7 @@ bool GameTeleport(float x, float y, float z) {
     SIZE_T done = 0;
     return ent && WriteProcessMemory(GetCurrentProcess(), ent + kEntityPosOff, p, sizeof(p), &done) && done == sizeof(p);
 }
+#endif
 
 bool GameReadVolumes(GameVolumes* v) {
     *v = GameVolumes{};
@@ -300,6 +308,7 @@ bool GameReadVolumes(GameVolumes* v) {
     return true;
 }
 
+#ifdef NIERWEATHER_DEVTOOLS
 bool GameReadApMenu(ApMenu* m) {
     *m = ApMenu{};
     if (!g_apMenu || !g_apListVtable) return false;
@@ -317,6 +326,7 @@ bool GameReadApMenu(ApMenu* m) {
     for (size_t i = 0; i < kApDialogChars && text[i]; ++i) m->dialog[i] = text[i] < 0x80 ? (char)text[i] : '?';
     return true;
 }
+#endif  // NIERWEATHER_DEVTOOLS
 
 bool GameWetAvailable() { return g_wetMgr && g_setWet; }
 

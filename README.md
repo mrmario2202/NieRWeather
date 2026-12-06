@@ -6,7 +6,8 @@ with its own procedural ambient sound.
 
 NieRWeather is visual and audio only. It does not change gameplay, edit game files or touch your saves.
 
-Current version: **0.9.0** ([release notes](docs/RELEASE-0.9.0.md), [project status](docs/STATUS.md)).
+Current version: **0.9.1** ([changelog](CHANGELOG.md)). Download the ZIP from the
+[Releases](../../releases) page.
 
 ## Screenshots
 
@@ -162,10 +163,7 @@ Other developer tools:
 - `tools\check.ps1` runs the offline test suite (config, weather, audio, shaders, HUD, installer and more) and saves
   reports under `build\`.
 - `tools\package.ps1` builds the release ZIP from a clean, validated commit.
-- `tools\regression_tour.ps1`, `tools\visual_check.ps1` and the scripts around them drive a live game session for
-  regression tests. They need the test channel, which is off in normal play and only exists when the game is started
-  with `tools\boot.ps1` (see [docs/DEVTOOLS.md](docs/DEVTOOLS.md)). Several of them assume the default Steam
-  install path and a save in slot 1.
+- `tools\inspect_state.py` prints the saved weather checkpoint (`NieRWeather.state`) without starting the game.
 - `research/` holds the reverse-engineering scripts and reports written while building the mod. They read your own
   game installation; game data and derived dumps are not included.
 

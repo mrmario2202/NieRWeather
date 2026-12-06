@@ -1,15 +1,17 @@
-﻿// NieRWeather - occasional, zone-specific weather for NieR:Automata.
+// NieRWeather - occasional, zone-specific weather for NieR:Automata.
 // Loaded by nier-mod-loader (d3d11.dll) from data\mods\plugins\NieRWeather\NieRWeather.dll as an EARLY plugin.
 #include "audio_out.h"
 #include "common.h"
 #include "config.h"
+#ifdef NIERWEATHER_DEVTOOLS
 #include "devtools.h"
+#endif
 #include "game.h"
 #include "render.h"
 #include "weather.h"
 #include <string>
 
-#define NIERWEATHER_VERSION "0.9.0"
+#define NIERWEATHER_VERSION "0.9.1"
 
 namespace nw {
 
@@ -42,7 +44,9 @@ static DWORD WINAPI InitThread(LPVOID) {
     ReloadConfigIfChanged();   // remember the file time
     Log("NieRWeather %s starting (plugin dir %ls)", NIERWEATHER_VERSION, PluginDir());
     if (!g_cfg.enabled) { Log("disabled in NieRWeather.ini"); return 0; }
+#ifdef NIERWEATHER_DEVTOOLS
     DevInit();
+#endif
 
     if (!GameInit()) return 0;
     g_weather.Init();
@@ -52,7 +56,9 @@ static DWORD WINAPI InitThread(LPVOID) {
     Sleep(6000);
     if (!AudioInit()) Log("audio unavailable - continuing without sound");
     if (!RenderInstallHooks()) { Log("render hooks failed - weather disabled"); return 0; }
+#ifdef NIERWEATHER_DEVTOOLS
     DevInstallInputHook();
+#endif
     Log("init complete");
     return 0;
 }

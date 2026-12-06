@@ -13,7 +13,10 @@ if ($LASTEXITCODE) { throw 'Could not fingerprint validation source.' }
     status='running'; deviceChecks=[bool]$IncludeDevice} | ConvertTo-Json |
     Set-Content -LiteralPath (Join-Path $out 'checks-source.json') -Encoding UTF8
 $failed = $false
-$checks = @('check_config','check_weather','check_weather_persistence','check_checkpoint_worker','check_state_inspector','check_devtools','check_game_state','check_render_resources','check_surface_shader','check_snow_layers','check_sand_visibility','check_audio','check_audio_mix','check_audio_dump','check_alert','check_hud_options','check_install','check_visual_framing','check_regression_tour','check_thirdparty')
+$checks = @('check_config','check_weather','check_weather_persistence','check_checkpoint_worker','check_state_inspector','check_game_state','check_render_resources','check_surface_shader','check_snow_layers','check_sand_visibility','check_audio','check_audio_mix','check_audio_dump','check_alert','check_hud_options','check_install')
+# private development checks (test channel and live-testing tools; not part of the public source)
+$dev = Test-Path (Join-Path $root 'src\plugin\devtools.cpp')
+if ($dev) { $checks += 'check_devtools','check_visual_framing','check_regression_tour','check_thirdparty' }
 if ($IncludeDevice) { $checks += 'check_audio_recovery' }
 foreach ($check in $checks) {
     $start = Get-Date
@@ -28,6 +31,7 @@ foreach ($check in $checks) {
     $results += [pscustomobject]@{ check=$check; passed=($code -eq 0); seconds=[math]::Round(((Get-Date)-$start).TotalSeconds,2) }
     if ($code) { $failed = $true; Write-Output $output }
 }
+if ($dev) {
 $start = Get-Date
 try {
     # Windows PowerShell treats native stderr as an exception under Stop. Collect the
@@ -39,6 +43,7 @@ try {
 $senderOutput | Set-Content -LiteralPath (Join-Path $out 'check_sender.log') -Encoding UTF8
 $results += [pscustomobject]@{ check='check_sender'; passed=($code -eq 0); seconds=[math]::Round(((Get-Date)-$start).TotalSeconds,2) }
 if ($code) { $failed=$true; Write-Output $senderOutput }
+}
 $zig = Join-Path $env:LOCALAPPDATA 'zig\zig-x86_64-windows-0.17.1\zig.exe'
 & $zig c++ -target x86_64-windows-gnu -O2 -std=c++17 (Join-Path $root 'tests\shader_compile.cpp') -o (Join-Path $out 'shader_compile.exe')
 if ($LASTEXITCODE) { throw 'shader check compile failed' }

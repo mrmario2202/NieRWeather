@@ -1,6 +1,6 @@
-﻿# Builds NieRWeather.dll with the portable Zig toolchain (no Visual Studio needed).
+# Builds NieRWeather.dll with the portable Zig toolchain (no Visual Studio needed).
 #   powershell -ExecutionPolicy Bypass -File build.ps1 [-Install]
-param([switch]$Install)
+param([switch]$Install, [switch]$Public)
 $ErrorActionPreference = 'Stop'
 if ($Install -and (Get-Process NieRAutomata -ErrorAction SilentlyContinue)) {
     throw 'Close NieR normally before installing. Use tools/install.ps1 for settings-preserving backup and hash verification.'
@@ -10,7 +10,11 @@ $zig = Join-Path $env:LOCALAPPDATA 'zig\zig-x86_64-windows-0.17.1\zig.exe'
 $out = Join-Path $root 'build'
 New-Item -ItemType Directory -Force $out | Out-Null
 
-$cpp = @('common','config','zones','game','weather','audio_out','footsteps','render','hud','devtools','main') | ForEach-Object { Join-Path $root "src\plugin\$_.cpp" }
+$units = @('common','config','zones','game','weather','audio_out','footsteps','render','hud','main')
+# private development builds add the test channel (not part of the public source)
+$dev = -not $Public -and (Test-Path (Join-Path $root 'src\plugin\devtools.cpp'))
+if ($dev) { $units += 'devtools' }
+$cpp = $units | ForEach-Object { Join-Path $root "src\plugin\$_.cpp" }
 $cpp += Join-Path $root 'src\third_party\weather_audio.cpp'
 $c = Join-Path $root 'src\plugin\vtidx.c'
 
@@ -23,7 +27,7 @@ foreach ($f in $mh) { $o = Join-Path $out ([IO.Path]::GetFileNameWithoutExtensio
 if ($LASTEXITCODE) { throw 'vtidx.c failed' }
 
 $args = @('c++', '-target', 'x86_64-windows-gnu', '-shared', '-O2', '-std=c++17', '-fno-exceptions',
-          '-Wall', '-Wno-unused-function', '-Wno-missing-braces',
+          '-Wall', '-Wno-unused-function', '-Wno-missing-braces') + $(if ($dev) { @('-DNIERWEATHER_DEVTOOLS') } else { @() }) + @(
           '-o', (Join-Path $out 'NieRWeather.dll')) + $cpp + $objs + @((Join-Path $out 'vtidx.o'), '-lole32', '-luser32', '-lgdi32', '-ldxguid')
 & $zig @args
 if ($LASTEXITCODE) { throw 'build failed' }

@@ -1,9 +1,11 @@
-﻿#include "render.h"
+#include "render.h"
 #include <string>
 #include "audio_out.h"
 #include "footsteps.h"
 #include "config.h"
+#ifdef NIERWEATHER_DEVTOOLS
 #include "devtools.h"
+#endif
 #include "game.h"
 #include "hud.h"
 #include "shaders.h"
@@ -1578,7 +1580,9 @@ static void FrameUpdate() {
     }
     UpdateFootsteps(dt);
     UpdateFootprints(dt);
+#ifdef NIERWEATHER_DEVTOOLS
     DevTick(dt);
+#endif
 
     // characters get soaked through the game's own wetness system while standing in the rain
     if (g_cfg.characterWetness && GameWetAvailable()) {
@@ -1859,7 +1863,9 @@ static void OnPresent(IDXGISwapChain* sc) {
     DrawHud();
     std::wstring shot;
     bool skipNext = false;
+#ifdef NIERWEATHER_DEVTOOLS
     if (DevTakeShot(&shot, &skipNext)) CaptureBackbuffer(shot);
+#endif
     R.skipWeather = skipNext;   // test capture: only the very next frame
     EndFrame();
 }

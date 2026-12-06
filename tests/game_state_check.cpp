@@ -35,7 +35,9 @@ int main() {
     check(!freed.cameraValid, "unmapped camera instance fails SafeRead cleanly");
     float4x4 out, bad = view; bad.m[0][0] = nan;
     check(!Invert(bad, &out), "generic inverse rejects nonfinite input");
+#ifdef NIERWEATHER_DEVTOOLS
     check(!GameTeleport(nan, 0, 0), "nonfinite teleport rejected before writing memory");
+#endif
     std::vector<uint8_t> image(4096);
     g_base = image.data(); g_size = image.size();
     ((IMAGE_DOS_HEADER*)g_base)->e_lfanew = 128;
@@ -48,6 +50,7 @@ int main() {
         int32_t disp = offset - 519; memcpy(g_base + 515, &disp, 4);
         return Resolve("fixture", "48 8D 0D ? ? ? ?", 3, 4, 8);
     };
+#ifdef NIERWEATHER_DEVTOOLS
     {   // access-point menu: fields read only when the layout check (list vtable + capacity) matches
         std::vector<uint8_t> menu(kApDialogText + 0x200);
         ApMenu m;
@@ -72,6 +75,7 @@ int main() {
         check(!GameReadApMenu(&m), "unmapped access-point menu fails SafeRead cleanly");
         g_apMenu = nullptr; g_apListVtable = 0;
     }
+#endif
     check(target(1024) == g_base + 1024, "in-module resolved span accepted");
     check(target(4095) == nullptr && target(5000) == nullptr && target(-100) == nullptr,
           "resolved target spans cannot escape module bounds");

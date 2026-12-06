@@ -14,7 +14,7 @@ foreach ($source in $c) {
     if ($LASTEXITCODE) { throw 'snow layer check C dependency failed' }
     $objs += $obj
 }
-$cpp = @('common','config','zones','game','weather','audio_out','footsteps','hud','devtools') | ForEach-Object { Join-Path $root "src\plugin\$_.cpp" }
+$cpp = @('common','config','zones','game','weather','audio_out','footsteps','hud') | ForEach-Object { Join-Path $root "src\plugin\$_.cpp" }
 $cpp += (Join-Path $root 'src\third_party\weather_audio.cpp')
 $exe = Join-Path $out 'snow_layers_check.exe'
 & $zig c++ -target x86_64-windows-gnu -O2 -std=c++17 (Join-Path $root 'tests\snow_layers_check.cpp') @cpp @objs -lole32 -luser32 -lgdi32 -ldxguid -o $exe
