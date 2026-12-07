@@ -167,6 +167,8 @@ Other developer tools:
 - `research/` holds the reverse-engineering scripts and reports written while building the mod. They read your own
   game installation; game data and derived dumps are not included.
 
+Contributions are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## Credits and licenses
 
 NieRWeather is released under the [MIT License](LICENSE). It bundles [MinHook](https://github.com/TsudaKageyu/minhook)
