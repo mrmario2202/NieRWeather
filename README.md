@@ -1,5 +1,7 @@
 ﻿# NieRWeather
 
+[![CI](https://github.com/mrmario2202/NieRWeather/actions/workflows/ci.yml/badge.svg)](https://github.com/mrmario2202/NieRWeather/actions/workflows/ci.yml)
+
 Occasional, zone-specific weather for **NieR:Automata** on PC: rain showers and thunderstorms over the City Ruins,
 a sandstorm in the Desert, mist in the Forest Kingdom, a sea storm over the Flooded City and the odd snowfall, each
 with its own procedural ambient sound.
