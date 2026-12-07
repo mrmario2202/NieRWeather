@@ -25,6 +25,7 @@ static const float* g_volEnv = nullptr;
 constexpr size_t kCamFollowEntityOff = 0xD8;  // CCameraGame::m_pEntity (Pl0000*)
 constexpr size_t kEntityPosOff = 0x50;        // Pl0000::m_vPosition
 
+#ifdef NIERWEATHER_DEVTOOLS
 // Access-point menu object (static; its constructor 0x8835B0 lays out the Transport list at +0xA60 with capacity 0x96).
 // Field offsets were found by diffing process memory while moving the cursor (docs/RE-NOTES-2026-11-12.md).
 static const uint8_t* g_apMenu = nullptr;
@@ -33,6 +34,7 @@ constexpr uint32_t kApVerifiedBuild = 0x6AC89519;   // PE timestamp of the build
 constexpr size_t kApState = 0x04, kApRow = 0x0C, kApTransportState = 0x34, kApTransportRow = 0xA50,
                  kApListVtable = 0xA60, kApListCapacity = 0xA78, kApDialogText = 0x1D44, kApDialogChars = 95;
 constexpr uint64_t kApListCapacityValue = 0x96;
+#endif
 
 constexpr size_t kRoomSlotStride = 0x178;
 constexpr int kRoomSlotCount = 16;

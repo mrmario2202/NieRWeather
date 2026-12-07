@@ -1,0 +1,24 @@
+name: Idea or feature request
+description: A new weather look, sound, setting or improvement.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: The idea
+      description: What you would like and where in the game it applies.
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why
+      description: What it adds, or what problem it solves.
+  - type: checkboxes
+    id: scope
+    attributes:
+      label: Scope
+      options:
+        - label: It stays visual and audio only (no gameplay changes, no game files)
+          required: true
+        - label: I'd like to work on it myself

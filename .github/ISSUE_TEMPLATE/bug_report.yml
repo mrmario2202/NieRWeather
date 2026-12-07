@@ -1,0 +1,56 @@
+name: Bug report
+description: Something looks, sounds or behaves wrong.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. [docs/TROUBLESHOOTING.md](https://github.com/mrmario2202/NieRWeather/blob/master/docs/TROUBLESHOOTING.md) covers the common causes of missing weather.
+  - type: input
+    id: version
+    attributes:
+      label: NieRWeather version
+      description: First line of NieRWeather.log, for example "NieRWeather 0.9.1 starting".
+      placeholder: 0.9.1
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected and what happened instead. Mention the zone and the weather.
+    validations:
+      required: true
+  - type: dropdown
+    id: zone
+    attributes:
+      label: Zone
+      multiple: true
+      options:
+        - City Ruins
+        - Resistance Camp
+        - Amusement Park
+        - Pascal's Village
+        - Desert
+        - Forest Kingdom
+        - Flooded City
+        - Factory
+        - Other / not zone-specific
+  - type: textarea
+    id: setup
+    attributes:
+      label: Setup
+      description: Game build, other mods or tools (Special K, ReShade, resolution or texture mods), and any settings you changed in NieRWeather.ini.
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: The relevant part of NieRWeather.log (next to NieRWeather.dll). It contains your game folder path; replace your Windows user name if you prefer.
+      render: text
+  - type: textarea
+    id: media
+    attributes:
+      label: Screenshots or clips
+      description: Drag images or videos here for visual or audio problems.

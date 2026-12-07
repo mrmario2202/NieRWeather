@@ -3,6 +3,10 @@
 Thanks for helping. Bug reports, fixes, new weather looks, better sound, support for other game builds,
 compatibility testing and documentation are all welcome.
 
+New here? Issues labelled [good first issue](https://github.com/mrmario2202/NieRWeather/labels/good%20first%20issue)
+are small and well scoped; [help wanted](https://github.com/mrmario2202/NieRWeather/labels/help%20wanted) marks
+bigger tasks and testing the maintainer can't do alone. Comment on an issue before starting so work isn't doubled.
+
 ## Reporting a bug
 
 Open an issue and include:
@@ -32,7 +36,8 @@ powershell -ExecutionPolicy Bypass -File tools\install.ps1  # copy into the game
 
 `tools\check.ps1` builds and runs every offline check (config parsing, weather scheduling and persistence, the
 state checkpoint, game-state helpers, render resources, shader compilation, the audio synth and mix, the alert card
-and the installer) and writes a log per check to `build\`. It must pass before a pull request is merged.
+and the installer) and writes a log per check to `build\`. It must pass before a pull request is merged; CI runs
+the same build and checks on every pull request and attaches the logs and the built DLL.
 `tools\install.ps1` backs up the installed DLL and never touches your `NieRWeather.ini`; pass `-GameDir` if the game
 is not in the default Steam folder.
 

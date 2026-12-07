@@ -1,0 +1,71 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-check:
+    # public repository only (the private development copy does not spend Actions minutes)
+    if: github.repository == 'mrmario2202/NieRWeather'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      ZIG_VERSION: 0.17.1
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Cache Zig
+        id: zig-cache
+        uses: actions/cache@v4
+        with:
+          path: ~\AppData\Local\zig\zig-x86_64-windows-${{ env.ZIG_VERSION }}
+          key: zig-x86_64-windows-${{ env.ZIG_VERSION }}
+
+      - name: Install Zig
+        if: steps.zig-cache.outputs.cache-hit != 'true'
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dest = Join-Path $env:LOCALAPPDATA 'zig'
+          New-Item -ItemType Directory -Force $dest | Out-Null
+          $zip = Join-Path $env:RUNNER_TEMP 'zig.zip'
+          Invoke-WebRequest "https://ziglang.org/download/$env:ZIG_VERSION/zig-x86_64-windows-$env:ZIG_VERSION.zip" -OutFile $zip
+          Expand-Archive $zip -DestinationPath $dest -Force
+
+      - name: Build
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File build.ps1
+
+      - name: Offline checks
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tools\check.ps1
+
+      - name: Upload check logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: check-logs
+          path: |
+            build/*.log
+            build/*.json
+          if-no-files-found: ignore
+
+      - name: Upload DLL
+        uses: actions/upload-artifact@v4
+        with:
+          name: NieRWeather-dll
+          path: build/NieRWeather.dll
