@@ -21,6 +21,7 @@ jobs:
     timeout-minutes: 30
     env:
       ZIG_VERSION: 0.17.1
+      NIERWEATHER_CI: '1'
     steps:
       - uses: actions/checkout@v4
 
@@ -40,11 +41,13 @@ jobs:
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'   # the progress bar makes Invoke-WebRequest very slow
           $dest = Join-Path $env:LOCALAPPDATA 'zig'
           New-Item -ItemType Directory -Force $dest | Out-Null
           $zip = Join-Path $env:RUNNER_TEMP 'zig.zip'
           Invoke-WebRequest "https://ziglang.org/download/$env:ZIG_VERSION/zig-x86_64-windows-$env:ZIG_VERSION.zip" -OutFile $zip
-          Expand-Archive $zip -DestinationPath $dest -Force
+          & "$env:SystemRoot\System32\tar.exe" -xf $zip -C $dest   # Windows bsdtar reads ZIPs, much faster than Expand-Archive
+          if ($LASTEXITCODE) { throw 'unpacking Zig failed' }
 
       - name: Build
         shell: powershell

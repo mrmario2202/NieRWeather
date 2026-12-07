@@ -166,10 +166,11 @@ int main() {
         nw::g_synth = nullptr;
     }
 
-    // across a real muted device recovery
+    // across a real muted device recovery (needs a real output device; CI runners only have a virtual one)
     nw::g_dumpRec.store(false);
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    if (nw::InitAudio(nullptr)) {
+    if (getenv("NIERWEATHER_CI")) puts("note: CI run; device recovery pass skipped");
+    else if (nw::InitAudio(nullptr)) {
         nw::Synth()->setMasterGain(0.f);
         require(nw::AudioDumpStart(L"rec.wav", 60.f), "start across recovery");
         Sleep(400);
