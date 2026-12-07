@@ -89,13 +89,6 @@ alt-tab still behave (weather pauses, sound ducks or fades out).
 - **No new dependencies** without discussing them in an issue first. The build stays a single Zig command.
 - **Keep pull requests to one topic,** and say what you tested and where.
 
-## How pull requests land
-
-This repository is published from the maintainer's development copy, so pull requests are not merged with
-GitHub's merge button. Once a pull request is approved, the maintainer applies your commits to the development copy
-with your authorship kept, publishes, and closes the pull request with a link to the resulting commit. Don't worry
-if it shows as closed rather than merged.
-
 ## License
 
 NieRWeather is released under the [MIT License](LICENSE). By contributing, you agree that your contribution is
