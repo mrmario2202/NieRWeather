@@ -1,13 +1,18 @@
 # Install only with the game closed; preserve personal settings and keep a rollback copy.
-param([string]$GameDir = 'C:\Program Files (x86)\Steam\steamapps\common\NieRAutomata', [string]$StateDirectory = '')
+#   powershell -File tools\install.ps1 [-GameDir <game folder>] [-Nams]
+#   -Nams: install for YoRHa Protocol / NAMS (<game>\nams\thirdparty\game\NieRWeather) instead of nier-mod-loader
+#          (<game>\data\mods\plugins\NieRWeather).
+param([string]$GameDir = 'C:\Program Files (x86)\Steam\steamapps\common\NieRAutomata', [string]$StateDirectory = '',
+      [switch]$Nams)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 if (-not $StateDirectory) { $StateDirectory = Join-Path $root 'build' }
 if (Get-Process NieRAutomata -ErrorAction SilentlyContinue) { throw 'Close NieR normally before installing; this script never stops the game.' }
+if (Get-Process nams -ErrorAction SilentlyContinue) { throw 'Close NieR (running under NAMS) normally before installing; this script never stops the game.' }
 & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'build.ps1')
 if ($LASTEXITCODE) { throw 'Build failed; installed plugin was not changed.' }
 $source = Join-Path $root 'build\NieRWeather.dll'
-$plugin = Join-Path $GameDir 'data\mods\plugins\NieRWeather'
+$plugin = if ($Nams) { Join-Path $GameDir 'nams\thirdparty\game\NieRWeather' } else { Join-Path $GameDir 'data\mods\plugins\NieRWeather' }
 if (-not (Test-Path -LiteralPath (Join-Path $GameDir 'NieRAutomata.exe'))) { throw 'Game executable not found at GameDir.' }
 New-Item -ItemType Directory -Force $plugin | Out-Null
 $destination = Join-Path $plugin 'NieRWeather.dll'

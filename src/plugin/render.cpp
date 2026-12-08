@@ -1840,6 +1840,26 @@ static void DrawHud() {
     t_inOurCode = false;
 }
 
+// The game's own window (visible, in this process, "NieR" in the title), or null if there is none yet.
+static BOOL CALLBACK FindNierWindow(HWND h, LPARAM out) {
+    DWORD pid = 0;
+    GetWindowThreadProcessId(h, &pid);
+    if (pid != GetCurrentProcessId() || !IsWindowVisible(h)) return TRUE;
+    wchar_t title[64];
+    if (GetWindowTextW(h, title, 64) > 0 && wcsstr(title, L"NieR")) { *(HWND*)out = h; return FALSE; }
+    return TRUE;
+}
+
+// Only the swap chain of the game's window is adopted: hosts such as NAMS (YoRHa Protocol) can draw overlays through
+// swap chains of their own, and the first Present is not necessarily the game's.
+static bool IsGameSwapChain(IDXGISwapChain* sc) {
+    DXGI_SWAP_CHAIN_DESC d = {};
+    if (FAILED(sc->GetDesc(&d)) || !d.OutputWindow) return false;
+    HWND game = nullptr;
+    EnumWindows(FindNierWindow, (LPARAM)&game);
+    return !game || d.OutputWindow == game || GetAncestor(d.OutputWindow, GA_ROOT) == game;
+}
+
 static void OnPresent(IDXGISwapChain* sc) {
     if (!R.presentSeen) {
         R.presentSeen = true;
@@ -1847,7 +1867,20 @@ static void OnPresent(IDXGISwapChain* sc) {
     }
     if (R.failed) return;
     if (!R.dev) {
-        if (FAILED(sc->GetDevice(__uuidof(ID3D11Device), (void**)&R.dev))) { R.failed = true; Log("render: not a D3D11 swapchain"); return; }
+        if (!IsGameSwapChain(sc)) {
+            static IDXGISwapChain* lastSkipped = nullptr;
+            if (sc != lastSkipped) { lastSkipped = sc; Log("render: ignoring swapchain %p (not the game window's)", sc); }
+            return;
+        }
+        if (FAILED(sc->GetDevice(__uuidof(ID3D11Device), (void**)&R.dev))) {
+            R.dev = nullptr;
+            R.failed = true;
+            // NAMS (YoRHa Protocol) can render the game with Direct3D 12; the weather needs Direct3D 11.
+            Log("render: the game is not rendering with Direct3D 11 (NAMS / YoRHa Protocol graphics backend set to "
+                "Direct3D 12?) - weather disabled. Set the graphics backend back to Direct3D 11 to use NieRWeather.");
+            AudioShutdown();
+            return;
+        }
         R.dev->GetImmediateContext(&R.ctx);
         R.swap = sc;
         if (!CreatePipeline() || !HookContext(R.ctx)) { R.failed = true; Log("render: disabled"); return; }
