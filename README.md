@@ -147,7 +147,7 @@ when no weather appears, and how to turn off the sound, the card or the hotkeys.
   shipped by the Mod Hub) and its default settings; HDR retrofit and texture injection were not exercised.
 - **YoRHa Protocol / NAMS**: works since 0.9.2 when installed in `<game>\nams\thirdparty\game\NieRWeather\` (see
   Install). NAMS runs the game as `game.bin` inside `nams.exe`; NieRWeather finds the game there, and weather, sound,
-  pause detection and character wetness behave as under Steam. Tested with NAMS 4.0.1 (December 2026) on the Direct3D
+  hotkeys, pause detection and character wetness behave as under Steam. Tested with NAMS 4.0.1 (December 2026) on the Direct3D
   11 backend. With the Direct3D 12 backend the mod turns itself off and logs why. The YoRHa Protocol plugin itself
   was not running in that test: its current build crashed while loading on that NAMS version, with or without
   NieRWeather installed.

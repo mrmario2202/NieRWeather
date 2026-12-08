@@ -18,21 +18,10 @@ namespace nw {
 
 // The game's main window, once visible. Device/audio setup in the game must not race with ours
 // (creating a D3D device while the game creates its own deadlocked the game at startup in testing).
-static BOOL CALLBACK FindGameWindow(HWND h, LPARAM out) {
-    DWORD pid = 0;
-    GetWindowThreadProcessId(h, &pid);
-    if (pid != GetCurrentProcessId() || !IsWindowVisible(h)) return TRUE;
-    wchar_t title[64];
-    if (GetWindowTextW(h, title, 64) > 0 && wcsstr(title, L"NieR")) { *(HWND*)out = h; return FALSE; }
-    return TRUE;
-}
-
 static bool WaitForGameWindow(DWORD timeoutMs) {
     DWORD start = GetTickCount();
     while (GetTickCount() - start < timeoutMs) {
-        HWND h = nullptr;
-        EnumWindows(FindGameWindow, (LPARAM)&h);
-        if (h) return true;
+        if (GameWindow()) return true;
         Sleep(250);
     }
     return false;
