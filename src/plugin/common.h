@@ -17,6 +17,12 @@ void Log(const char* fmt, ...);
 // Directory that contains NieRWeather.dll (with trailing backslash).
 const wchar_t* PluginDir();
 
+// ---------------------------------------------------------------- game window
+// The game's main window: visible, in this process, "NieR" in the title. Reads titles with InternalGetWindowText,
+// which sends no window messages, so it is safe on the render thread. The last window found is cached and
+// re-checked; returns null while there is none.
+HWND GameWindow();
+
 // ---------------------------------------------------------------- timing
 double NowSeconds();
 

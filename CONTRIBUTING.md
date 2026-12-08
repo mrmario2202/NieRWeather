@@ -39,7 +39,9 @@ state checkpoint, game-state helpers, render resources, shader compilation, the 
 and the installer) and writes a log per check to `build\`. It must pass before a pull request is merged; CI runs
 the same build and checks on every pull request and attaches the logs and the built DLL.
 `tools\install.ps1` backs up the installed DLL and never touches your `NieRWeather.ini`; pass `-GameDir` if the game
-is not in the default Steam folder.
+is not in the default Steam folder, and `-Nams` to install for YoRHa Protocol / NAMS (`<game>\nams\thirdparty\game\`).
+If your change touches start-up, game-state reading or the D3D11 hooks, test it both ways: Steam with nier-mod-loader,
+and NAMS, which runs the game as `game.bin` inside `nams.exe`.
 
 ## Testing in the game
 

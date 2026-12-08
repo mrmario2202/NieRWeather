@@ -1,5 +1,6 @@
 #include "common.h"
 #include <cstdarg>
+#include <atomic>
 #include <mutex>
 
 namespace nw {
@@ -37,6 +38,32 @@ const wchar_t* PluginDir() {
         if (slash) slash[1] = 0;
     }
     return g_pluginDir;
+}
+
+static bool IsNierWindow(HWND h) {
+    DWORD pid = 0;
+    GetWindowThreadProcessId(h, &pid);
+    if (pid != GetCurrentProcessId() || !IsWindowVisible(h)) return false;
+    wchar_t title[64];
+    // InternalGetWindowText reads the stored caption; GetWindowText would send WM_GETTEXT to windows of this
+    // process, which can block on a thread that is itself waiting for the presenting thread.
+    return InternalGetWindowText(h, title, 64) > 0 && wcsstr(title, L"NieR") != nullptr;
+}
+
+static BOOL CALLBACK FindNierWindow(HWND h, LPARAM out) {
+    if (!IsNierWindow(h)) return TRUE;
+    *(HWND*)out = h;
+    return FALSE;
+}
+
+HWND GameWindow() {
+    static std::atomic<HWND> cached{nullptr};
+    HWND h = cached.load();
+    if (h && IsWindow(h) && IsNierWindow(h)) return h;
+    h = nullptr;
+    EnumWindows(FindNierWindow, (LPARAM)&h);
+    cached.store(h);
+    return h;
 }
 
 double NowSeconds() {

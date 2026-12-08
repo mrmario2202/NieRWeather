@@ -96,7 +96,10 @@ static const uint8_t* Resolve(const char* name, const char* pattern, int dispOff
 }
 
 bool GameInit() {
-    g_base = (uint8_t*)GetModuleHandleW(nullptr);
+    // NAMS (YoRHa Protocol) runs the game as runtime\game.bin inside nams.exe. It makes GetModuleHandle(nullptr) return
+    // game.bin for DLLs in nams\thirdparty\game\, but ask for game.bin by name so the scan never lands on nams.exe.
+    g_base = (uint8_t*)GetModuleHandleW(L"game.bin");
+    if (!g_base) g_base = (uint8_t*)GetModuleHandleW(nullptr);
     auto* nt = (IMAGE_NT_HEADERS*)(g_base + ((IMAGE_DOS_HEADER*)g_base)->e_lfanew);
     g_size = nt->OptionalHeader.SizeOfImage;
     g_timestamp = nt->FileHeader.TimeDateStamp;

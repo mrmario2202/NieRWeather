@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.9.2
+
+- **YoRHa Protocol / NAMS:** NieRWeather now works when the game is started through YoRHa Protocol or YoRHa Continuum.
+  Put the `NieRWeather` folder in `<game>\nams\thirdparty\game\` (see Install in the README). Weather, sound, pause
+  detection and character wetness work as they do when the game is started from Steam.
+- With NAMS' Direct3D 12 graphics backend the mod now switches itself off, sound included, and says why in its log,
+  instead of playing weather sound with nothing on screen.
+- If two copies of the mod load into the same game, the second one stays off instead of drawing the weather twice.
+- The log now says what loaded the mod (`host: ...`).
+
 ## 0.9.1
 
 - **Resistance Camp:** weather now shows in the camp. It was being drawn too early in the frame, before the game's

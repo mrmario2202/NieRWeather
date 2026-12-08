@@ -18,9 +18,10 @@ function Get-FileHash {
     finally { $sha.Dispose() }
 }
 try {
-    foreach ($existing in @($false,$true)) {
-        $game = Join-Path $sandbox ([string]$existing)
-        $plugin = Join-Path $game 'data\mods\plugins\NieRWeather'
+    foreach ($case in @(@($false,$false),@($true,$false),@($false,$true),@($true,$true))) {
+        $existing = $case[0]; $nams = $case[1]
+        $game = Join-Path $sandbox ("$existing-$nams")
+        $plugin = Join-Path $game $(if ($nams) { 'nams\thirdparty\game\NieRWeather' } else { 'data\mods\plugins\NieRWeather' })
         New-Item -ItemType Directory -Force $plugin | Out-Null
         [IO.File]::WriteAllBytes((Join-Path $game 'NieRAutomata.exe'),[byte[]]@())
         $script:targetDll = Join-Path $plugin 'NieRWeather.dll'
@@ -29,7 +30,7 @@ try {
         [IO.File]::WriteAllText($ini,$marker)
         if ($existing) { [IO.File]::WriteAllText($targetDll,'previous fixture plugin') }
         $failed = $false
-        try { & "$root\tools\install.ps1" -GameDir $game -StateDirectory (Join-Path $sandbox 'state') | Out-Null }
+        try { & "$root\tools\install.ps1" -GameDir $game -StateDirectory (Join-Path $sandbox 'state') -Nams:$nams | Out-Null }
         catch { $failed = $true }
         if (-not $failed) { throw 'Injected verification failure was not rejected.' }
         if ($existing) {
@@ -37,7 +38,7 @@ try {
         } elseif (Test-Path -LiteralPath $targetDll) { throw 'Failed first install left a DLL behind.' }
         if ([IO.File]::ReadAllText($ini) -ne $marker) { throw 'Personal settings were changed by rollback.' }
     }
-    Write-Output 'PASS: failed first install removed, prior DLL restored, settings untouched'
+    Write-Output 'PASS: failed first install removed, prior DLL restored, settings untouched (nier-mod-loader and NAMS targets)'
 } finally {
     # Only remove fixture-owned directories with verified absolute parents and an exact marker.
     foreach ($folder in (Get-ChildItem -LiteralPath $backupRoot -Directory -ErrorAction SilentlyContinue)) {

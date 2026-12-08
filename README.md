@@ -8,7 +8,7 @@ with its own procedural ambient sound.
 
 NieRWeather is visual and audio only. It does not change gameplay, edit game files or touch your saves.
 
-Current version: **0.9.1** ([changelog](CHANGELOG.md)). Download the ZIP from the
+Current version: **0.9.2** ([changelog](CHANGELOG.md)). Download the ZIP from the
 [Releases](../../releases) page.
 
 ## Screenshots
@@ -80,23 +80,34 @@ them off.
   found by signature scanning; on a build where they do not match, the mod disables itself and logs
   `game signatures FAILED`. Other versions are untested.
 - Windows 10 or 11, 64-bit.
-- [nier-mod-loader](https://github.com/xxk-i/nier-mod-loader) by xxk-i installed in the game folder (`d3d11.dll`
-  next to `NieRAutomata.exe`). NieRWeather loads as one of its plugins and ships no CPKs.
+- One of these to load it (NieRWeather ships no CPKs):
+  - [nier-mod-loader](https://github.com/xxk-i/nier-mod-loader) by xxk-i, installed in the game folder (`d3d11.dll`
+    next to `NieRAutomata.exe`), for the game started from Steam; or
+  - [YoRHa Protocol](https://www.nexusmods.com/nierautomata/mods/772) / YoRHa Continuum, which start the game through
+    their own host, NAMS (`nams.exe`), and load it from `<game>\nams\thirdparty\game\`.
 
 ## Install
 
-1. Install nier-mod-loader if you have not already.
-2. Download `NieRWeather-<version>.zip` from the Releases page.
-3. Copy the `NieRWeather` folder from the ZIP to `<game>\data\mods\plugins\`, so the DLL ends up at
-   `<game>\data\mods\plugins\NieRWeather\NieRWeather.dll`.
-4. Start the game. `NieRWeather.ini` (settings) and `NieRWeather.log` are created next to the DLL.
+1. Download `NieRWeather-<version>.zip` from the Releases page.
+2. Copy the `NieRWeather` folder from the ZIP into the folder for the way you start the game:
+   - **Steam with nier-mod-loader:** `<game>\data\mods\plugins\`, so the DLL ends up at
+     `<game>\data\mods\plugins\NieRWeather\NieRWeather.dll`. Install nier-mod-loader first if you have not already.
+   - **YoRHa Protocol / YoRHa Continuum (NAMS):** `<game>\nams\thirdparty\game\` (create the `thirdparty\game` folders
+     if they are missing), so the DLL ends up at `<game>\nams\thirdparty\game\NieRWeather\NieRWeather.dll`. Keep the
+     graphics backend on Direct3D 11 (the default); the weather does not draw with NAMS' Direct3D 12 backend.
+3. Start the game. `NieRWeather.ini` (settings) and `NieRWeather.log` are created next to the DLL.
+
+`<game>` is the NieR:Automata folder, by default `C:\Program Files (x86)\Steam\steamapps\common\NieRAutomata`. If you
+use both ways of starting the game, install the folder in both places; each copy keeps its own settings. If both
+copies ever load into the same game, the second one stays off and says so in its log.
 
 To try it straight away, load a save, go outdoors in the City Ruins and press **F9**.
 
 ## Uninstall
 
-Close the game and delete `<game>\data\mods\plugins\NieRWeather\`. That folder also holds the settings and the
-weather checkpoint (`NieRWeather.state`); nothing else is changed.
+Close the game and delete the `NieRWeather` folder you installed: `<game>\data\mods\plugins\NieRWeather\` or
+`<game>\nams\thirdparty\game\NieRWeather\`. That folder also holds the settings and the weather checkpoint
+(`NieRWeather.state`); nothing else is changed.
 
 ## Settings
 
@@ -134,6 +145,12 @@ when no weather appears, and how to turn off the sound, the card or the hotkeys.
 
   Leaving the loader as `d3d11.dll` does not work with Special K. Tested with Special K 25.5.15.1 (the FAR build
   shipped by the Mod Hub) and its default settings; HDR retrofit and texture injection were not exercised.
+- **YoRHa Protocol / NAMS**: works since 0.9.2 when installed in `<game>\nams\thirdparty\game\NieRWeather\` (see
+  Install). NAMS runs the game as `game.bin` inside `nams.exe`; NieRWeather finds the game there, and weather, sound,
+  hotkeys, pause detection and character wetness behave as under Steam. Tested with NAMS 4.0.1 (December 2026) on the Direct3D
+  11 backend. With the Direct3D 12 backend the mod turns itself off and logs why. The YoRHa Protocol plugin itself
+  was not running in that test: its current build crashed while loading on that NAMS version, with or without
+  NieRWeather installed.
 - **ReShade**: passed matched-camera comparisons with one effect chain; other effect chains are untested.
 - **Resolution mods**: the scene and depth buffers are recognised by aspect ratio, so scaled render resolutions are
   supported.
@@ -141,7 +158,7 @@ when no weather appears, and how to turn off the sound, the card or the hotkeys.
 
 ## How it works
 
-NieRWeather is a DLL plugin. It finds the game's state (pause, cutscene and loading flags, current area, camera) by
+NieRWeather is a DLL plugin, loaded by nier-mod-loader or by NAMS. It finds the game's state (pause, cutscene and loading flags, current area, camera) by
 signature scanning, maps the camera position to a zone with a grid built offline from the game's area scripts
 (`tools/zones/`), and hooks Direct3D 11 to draw weather into the game's HDR scene buffer before bloom, tonemapping and
 the HUD. Particles, fog, wet surfaces and reflections use the game's depth buffers. Sound is synthesized and played
@@ -158,7 +175,8 @@ powershell -ExecutionPolicy Bypass -File build.ps1
 
 The DLL is written to `build\NieRWeather.dll`. Copy it to the plugin folder yourself, or use `tools\install.ps1`
 (game closed), which backs up the previous DLL, keeps your INI and records hashes. The install scripts default to the
-standard Steam path; pass `-GameDir` to `tools\install.ps1` if your game is elsewhere.
+standard Steam path; pass `-GameDir` to `tools\install.ps1` if your game is elsewhere, and `-Nams` to install into
+`nams\thirdparty\game\` for YoRHa Protocol / NAMS instead of the nier-mod-loader plugin folder.
 
 Other developer tools:
 
